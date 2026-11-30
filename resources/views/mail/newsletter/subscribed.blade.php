@@ -71,6 +71,36 @@
                                 </p>
                             @endif
 
+                            {{-- CALL TO ACTION, optional.
+
+                                 A TABLE, NOT A STYLED <a>. Outlook on Windows
+                                 renders through Word, which ignores padding on
+                                 an inline element — a padded anchor collapses
+                                 there to underlined text with a coloured
+                                 background the size of the words. The cell
+                                 carries the padding and the anchor fills it,
+                                 which is the one construction that holds up
+                                 across Outlook, Gmail and Apple Mail alike.
+
+                                 Rendered only when BOTH label and URL survived
+                                 SiteEmailTemplate::render() — a label with no
+                                 destination, or a URL whose scheme was rejected,
+                                 produces nothing rather than a dead button. --}}
+                            @if (! empty($t['button_text']) && ! empty($t['button_url']))
+                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 0;">
+                                    <tr>
+                                        <td align="center" bgcolor="{{ $t['button_color'] }}" style="border-radius:6px;">
+                                            <a href="{{ $t['button_url'] }}"
+                                               target="_blank"
+                                               rel="noopener noreferrer"
+                                               style="display:inline-block; padding:14px 28px; font-family:Arial,Helvetica,sans-serif; font-size:{{ $t['button_font_size'] }}px; font-weight:bold; line-height:1.2; color:{{ $t['button_text_color'] }}; text-decoration:none; border-radius:6px;">
+                                                {!! $t['button_text'] !!}
+                                            </a>
+                                        </td>
+                                    </tr>
+                                </table>
+                            @endif
+
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:28px 0 0;">
                                 <tr><td style="border-top:1px solid #e5e7eb; font-size:0; line-height:0;">&nbsp;</td></tr>
                             </table>

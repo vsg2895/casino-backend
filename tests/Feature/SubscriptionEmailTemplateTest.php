@@ -41,6 +41,176 @@ class SubscriptionEmailTemplateTest extends TestCase
         $this->assertDatabaseCount('site_email_templates', 1);
     }
 
+    // -- The call-to-action button ----------------------------------------
+
+    /** @return array<string, mixed> */
+    private function buttonPayload(array $overrides = []): array
+    {
+        return array_merge(SiteEmailTemplate::defaultsFor(new Site(['name' => 'T'])), [
+            'button_text'      => 'Claim your {{site_name}} bonus',
+            'button_url'       => 'https://example.com/offer',
+            'button_color'     => '#0e8f4f',
+            'button_font_size' => 18,
+        ], $overrides);
+    }
+
+    public function test_button_renders_with_its_colour_size_label_and_link(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        $this->putJson("/api/v1/admin/sites/{$site->id}/email-template", $this->buttonPayload())
+            ->assertOk();
+
+        $html = $this->renderTemplate($site);
+
+        $this->assertStringContainsString('href="https://example.com/offer"', $html);
+        $this->assertStringContainsString('bgcolor="#0e8f4f"', $html);
+        $this->assertStringContainsString('font-size:18px', $html);
+        // The label goes through placeholder substitution like any other copy.
+        $this->assertStringContainsString('Claim your '.$site->name.' bonus', $html);
+    }
+
+    public function test_half_a_button_renders_nothing(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        // A label with nowhere to go is a dead control, so it is not drawn.
+        $this->putJson(
+            "/api/v1/admin/sites/{$site->id}/email-template",
+            $this->buttonPayload(['button_url' => null])
+        )->assertOk();
+
+        $this->assertStringNotContainsString('padding:14px 28px', $this->renderTemplate($site));
+    }
+
+    public function test_button_label_colour_is_derived_for_contrast(): void
+    {
+        $template = new SiteEmailTemplate();
+
+        // Dark brand colour -> white label; light one -> black. Both clear 4.5:1.
+        $template->button_color = '#4f1d96';
+        $this->assertSame('#ffffff', $template->buttonTextColor());
+
+        $template->button_color = '#ffe45c';
+        $this->assertSame('#000000', $template->buttonTextColor());
+
+        // Unparseable input must not produce an invisible label.
+        $template->button_color = 'not-a-colour';
+        $this->assertSame('#ffffff', $template->buttonTextColor());
+    }
+
+    public function test_button_falls_back_to_the_accent_colour_and_16px(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        $this->putJson(
+            "/api/v1/admin/sites/{$site->id}/email-template",
+            $this->buttonPayload(['button_color' => null, 'button_font_size' => null])
+        )->assertOk();
+
+        $html = $this->renderTemplate($site);
+
+        $this->assertStringContainsString('bgcolor="#4f1d96"', $html);
+        $this->assertStringContainsString('font-size:16px', $html);
+    }
+
+    public function test_a_non_http_scheme_is_rejected_and_never_rendered(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        // Rejected at validation -- a button is the most clicked thing in an
+        // email, so `javascript:` must not even be storable.
+        $this->putJson(
+            "/api/v1/admin/sites/{$site->id}/email-template",
+            $this->buttonPayload(['button_url' => 'javascript:alert(1)'])
+        )->assertStatus(422)->assertJsonValidationErrors('button_url');
+
+        // And dropped again at render, in case one ever got in another way.
+        $template = SiteEmailTemplate::firstOrCreate(
+            ['site_id' => $site->id],
+            SiteEmailTemplate::defaultsFor($site)
+        );
+        $template->forceFill([
+            'button_text' => 'Go',
+            'button_url'  => 'javascript:alert(1)',
+        ])->save();
+
+        $this->assertSame('', $template->fresh()->render(['site_name' => $site->name])['button_url']);
+    }
+
+    public function test_button_label_is_escaped(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        $this->putJson(
+            "/api/v1/admin/sites/{$site->id}/email-template",
+            $this->buttonPayload(['button_text' => '<script>bad</script>'])
+        )->assertOk();
+
+        $this->assertStringNotContainsString('<script>bad', $this->renderTemplate($site));
+    }
+
+    public function test_button_font_size_is_bounded(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        $this->putJson("/api/v1/admin/sites/{$site->id}/email-template", $this->buttonPayload(['button_font_size' => 4]))
+            ->assertStatus(422)->assertJsonValidationErrors('button_font_size');
+
+        $this->putJson("/api/v1/admin/sites/{$site->id}/email-template", $this->buttonPayload(['button_font_size' => 99]))
+            ->assertStatus(422)->assertJsonValidationErrors('button_font_size');
+    }
+
+    public function test_live_preview_shows_the_button_before_it_is_saved(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+
+        /*
+         * A DIFFERENT CODE PATH from the saved template, and the one an
+         * operator meets first. The preview builds an UNSAVED
+         * SiteEmailTemplate straight from the validated payload, so the button
+         * helpers have to work on a model that was never persisted — which is
+         * exactly the kind of thing that works in a test against ->save() and
+         * then renders nothing in the panel.
+         */
+        $response = $this->postJson(
+            "/api/v1/admin/sites/{$site->id}/email-template/preview",
+            $this->buttonPayload()
+        )->assertOk();
+
+        $html = $response->json('html');
+
+        $this->assertStringContainsString('href="https://example.com/offer"', $html);
+        $this->assertStringContainsString('bgcolor="#0e8f4f"', $html);
+        $this->assertStringContainsString('font-size:18px', $html);
+
+        // Nothing was written: a preview must not create or mutate a template.
+        $this->assertDatabaseMissing('site_email_templates', ['button_url' => 'https://example.com/offer']);
+    }
+
+    /** Render the site's stored template the way the mailer does. */
+    private function renderTemplate(Site $site): string
+    {
+        $template = SiteEmailTemplate::where('site_id', $site->id)->firstOrFail();
+        $data = $template->render(['site_name' => $site->name, 'year' => '2026']);
+
+        return view('mail.newsletter.subscribed', [
+            't'              => $data,
+            'accent'         => $data['accent_color'],
+            'unsubscribeUrl' => 'https://example.com/u/abc',
+            'logoUrl'        => null,
+            'siteName'       => $site->name,
+            'siteUrl'        => 'https://example.com',
+        ])->render();
+    }
+
     public function test_admin_can_update_template(): void
     {
         $this->actingAsAdmin();

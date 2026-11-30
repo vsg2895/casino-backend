@@ -37,6 +37,10 @@ class SiteEmailTemplate extends Model
         'intro_text',
         'offer_text',
         'spam_notice',
+        'button_text',
+        'button_url',
+        'button_color',
+        'button_font_size',
         'footer_note',
         'unsubscribe_label',
         'copyright_text',
@@ -47,8 +51,73 @@ class SiteEmailTemplate extends Model
     protected function casts(): array
     {
         return [
-            'active' => 'boolean',
+            'active'           => 'boolean',
+            'button_font_size' => 'integer',
         ];
+    }
+
+    /** The pixel size a button falls back to when none was chosen. */
+    public const int BUTTON_FONT_SIZE_DEFAULT = 16;
+
+    /**
+     * Whether this template has a complete button to render.
+     *
+     * BOTH halves or neither. A label with no destination is a dead control
+     * and a URL with no label is invisible, so a half-filled row renders
+     * nothing rather than something broken — which is also what lets the
+     * columns be nullable without every existing template changing.
+     */
+    public function hasButton(): bool
+    {
+        return filled($this->button_text) && filled($this->button_url);
+    }
+
+    public function buttonColor(): string
+    {
+        return $this->button_color ?: ($this->accent_color ?: '#4f1d96');
+    }
+
+    public function buttonFontSize(): int
+    {
+        return $this->button_font_size ?: self::BUTTON_FONT_SIZE_DEFAULT;
+    }
+
+    /**
+     * Black or white, whichever is readable on the chosen button colour.
+     *
+     * DERIVED RATHER THAN STORED, and that is the point: given two free colour
+     * fields an operator will eventually ship white on yellow. This computes
+     * relative luminance the way WCAG defines it — sRGB channels linearised,
+     * then weighted 0.2126 / 0.7152 / 0.0722 — and picks the text colour with
+     * the better contrast, so every button is legible whatever the brand
+     * colour is.
+     *
+     * The 0.179 threshold is where black and white contrast equally against a
+     * background; above it black wins, below it white does.
+     */
+    public function buttonTextColor(): string
+    {
+        $hex = ltrim($this->buttonColor(), '#');
+
+        if (strlen($hex) === 3) {
+            $hex = $hex[0].$hex[0].$hex[1].$hex[1].$hex[2].$hex[2];
+        }
+
+        if (strlen($hex) !== 6 || ! ctype_xdigit($hex)) {
+            return '#ffffff';
+        }
+
+        $channel = static function (int $value): float {
+            $c = $value / 255;
+
+            return $c <= 0.03928 ? $c / 12.92 : (($c + 0.055) / 1.055) ** 2.4;
+        };
+
+        $luminance = 0.2126 * $channel((int) hexdec(substr($hex, 0, 2)))
+            + 0.7152 * $channel((int) hexdec(substr($hex, 2, 2)))
+            + 0.0722 * $channel((int) hexdec(substr($hex, 4, 2)));
+
+        return $luminance > 0.179 ? '#000000' : '#ffffff';
     }
 
     public function site(): BelongsTo
@@ -118,7 +187,47 @@ class SiteEmailTemplate extends Model
 
         $out['accent_color'] = $this->accent_color;
 
+        /*
+         * THE BUTTON, resolved here rather than in the blade.
+         *
+         * The label goes through placeholder substitution like any other copy
+         * ("Claim your {{site_name}} bonus"), and is then ESCAPED — it is a
+         * label, not rich text, so `**bold**` has no meaning inside a button
+         * and raw HTML in it would be an injection point.
+         *
+         * The URL is substituted but deliberately NOT escaped here: it lands
+         * in an href, and the blade escapes it there with the right context.
+         * Only http(s) survives — see buttonUrlOrNull(). An operator who
+         * pastes `javascript:` gets no button rather than a live one.
+         */
+        $out['button_text']       = $this->hasButton() ? e($replace((string) $this->button_text)) : '';
+        $out['button_url']        = $this->hasButton() ? ($this->buttonUrlOrNull($replace((string) $this->button_url)) ?? '') : '';
+        $out['button_color']      = $this->buttonColor();
+        $out['button_text_color'] = $this->buttonTextColor();
+        $out['button_font_size']  = (string) $this->buttonFontSize();
+
         return $out;
+    }
+
+    /**
+     * The button URL, or null if it is not a plain http(s) address.
+     *
+     * A button in an email is the single most clicked thing in it, so the one
+     * place a stray scheme must never survive is here: `javascript:`,
+     * `data:` and friends are dropped rather than sanitised, and the blade
+     * then renders no button at all.
+     */
+    private function buttonUrlOrNull(string $url): ?string
+    {
+        $url = trim($url);
+
+        if ($url === '') {
+            return null;
+        }
+
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        return in_array($scheme, ['http', 'https'], true) ? $url : null;
     }
 
     /** Escape HTML, then convert a minimal **bold** syntax to <strong>. */

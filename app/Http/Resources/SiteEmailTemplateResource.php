@@ -26,6 +26,13 @@ class SiteEmailTemplateResource extends JsonResource
             'intro_text'        => $this->intro_text,
             'offer_text'        => $this->offer_text,
             'spam_notice'       => $this->spam_notice,
+            'button_text'       => $this->button_text,
+            'button_url'        => $this->button_url,
+            'button_color'      => $this->button_color,
+            'button_font_size'  => $this->button_font_size,
+            // Derived, read-only: the admin shows it beside the picker so an
+            // operator can see what the label will actually look like.
+            'button_text_color' => $this->buttonTextColor(),
             'footer_note'       => $this->footer_note,
             'unsubscribe_label' => $this->unsubscribe_label,
             'copyright_text'    => $this->copyright_text,
