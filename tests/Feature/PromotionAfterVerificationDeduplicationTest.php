@@ -234,6 +234,11 @@ class PromotionAfterVerificationDeduplicationTest extends TestCase
         $other = $this->subscriber('someone-else@example.test');
 
         SendRegistrationPromotionJob::dispatchSync($member->id);
+        // A minute on, because this stream is now paced like every other bulk
+        // one: the second message would otherwise be refused the mailbox's next
+        // slot (7.5 s apart at 8 a minute) and the test would be measuring the
+        // send rate instead of the per-address gate. See PromotionSweepPacingTest.
+        $this->travel(1)->minute();
         SendVerificationPromotionJob::dispatchSync($other->id);
 
         // Two different people, two emails. The gate is per address, and must

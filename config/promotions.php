@@ -43,8 +43,15 @@ return [
 
     // Addresses per SendPromotionBatchJob. Each batch is one queue job and one
     // history INSERT, and is retried as a unit, so this is the granularity of
-    // failure. Rough guide: batch_size × seconds-per-send must stay well below
-    // `batch_timeout` (100 × 1s SMTP ≈ 100s, inside the 240s default).
+    // failure.
+    //
+    // NOT sized against `batch_timeout` — it was until sending became paced.
+    // At WARMUP_EMAILS_PER_MINUTE a minute per sending account (7.5 s apart at
+    // 8) a hundred addresses need ~12.5 minutes of wall clock, far past any
+    // safe job timeout, so a batch no longer tries to finish inside one
+    // invocation: it spends its time budget, re-queues the addresses it did not
+    // reach as another batch of the same campaign, and returns cleanly. Lowering
+    // this buys no runtime, only smaller jobs.
     'batch_size' => (int) env('PROMOTION_BATCH_SIZE', 100),
 
     // Rows the fan-out pulls from the database per round-trip. Decoupled from
@@ -63,8 +70,15 @@ return [
     // 60s worker default.
     'fan_out_timeout' => (int) env('PROMOTION_FAN_OUT_TIMEOUT', 900),
 
-    // Seconds a single batch job may run — must exceed batch_size × the
-    // slowest realistic per-message time, and stay under `retry_after`.
+    // Seconds a single batch job may run. MUST stay under the connection's
+    // `retry_after` (config/queue.php), or a slow batch is handed to a second
+    // worker and the same addresses are mailed twice.
+    //
+    // Read it as a TIME BUDGET rather than a deadline for the whole batch:
+    // PacedDelivery stops at `batch_timeout − (window + 20 s)` — 160 s at these
+    // defaults, about 21 messages — and hands the remaining addresses to a new
+    // job. Raising it makes one invocation get through more; it does not make a
+    // campaign finish sooner, because the send rate decides that.
     'batch_timeout' => (int) env('PROMOTION_BATCH_TIMEOUT', 240),
 
     // Log one progress line per this many successful sends, counted across all

@@ -11,7 +11,10 @@ use App\Models\Unsubscribe;
 use App\Models\VerificationPromotionEmail;
 use App\Models\VerificationPromotionSend;
 use App\Services\Mail\PromotionMailerFactory;
+use App\Services\Mail\WarmupRateLimiter;
 use App\Services\PostVerificationPromotionEmailService;
+use App\Support\Mail\PacedDelivery;
+use App\Support\Mail\SendingAccount;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -48,6 +51,11 @@ use Throwable;
  *   - a lock on the address, held across that check, the send and the history
  *     write, so two jobs that start at the same instant cannot both pass a
  *     check that only becomes true once one of them finishes.
+ *
+ * PACED PER SENDING ACCOUNT since 2026-11-30, exactly as the sibling is: the
+ * sweep queues up to `promotions.verification_dispatch_limit` of these a minute
+ * through the same mailbox Schedule Setting uses, so one message per person
+ * still adds up to a bulk stream. {@see hasRateSlot()}.
  */
 class SendRegistrationPromotionJob implements ShouldQueue
 {
@@ -220,6 +228,22 @@ class SendRegistrationPromotionJob implements ShouldQueue
             return true;
         }
 
+        /*
+         * ── THE SEND-RATE WINDOW ─────────────────────────────────────────────
+         *
+         * Checked HERE, after the transport is resolved and before anything is
+         * written, because a refusal has to cost nothing: there is no claim to
+         * hand back, no history row, and WarmupRateLimiter::attempt() records a
+         * timestamp only when it allows the send. Nothing below it moved — the
+         * gates, the claim, the send and the recording are in the order they
+         * were.
+         */
+        if (! $this->hasRateSlot($config)) {
+            $this->skipped('the sending account has no free send-rate slot right now', (string) $member->email);
+
+            return true;
+        }
+
         // ── The claim. Exactly one caller wins. ──────────────────────────────
         if (! $this->claim($member)) {
             return true;
@@ -292,6 +316,29 @@ class SendRegistrationPromotionJob implements ShouldQueue
     private function releaseClaim(ForumUser $member): void
     {
         ForumUser::whereKey($member->id)->update(['verification_promotion_sent_at' => null]);
+    }
+
+    /**
+     * Take a slot in this account's rolling send window, or report that none is
+     * free. The subscriber job's {@see SendVerificationPromotionJob::hasRateSlot()}
+     * is the same method on the other audience, and both read the SAME window —
+     * the one Schedule Setting, receiver campaigns and warmup share, keyed by
+     * {@see SendingAccount} on this feature's configured transport. Two sweeps
+     * and a campaign through one mailbox therefore share one
+     * WARMUP_EMAILS_PER_MINUTE between them.
+     *
+     * NON-BLOCKING, where a paced batch waits ({@see PacedDelivery}): this job
+     * holds the address lock, and sleeping for a slot could outlast
+     * VerificationPromotionSend::SEND_LOCK_SECONDS and let a second worker mail
+     * the same person. Refused means "not this run" — the member keeps no claim
+     * and the next sweep, a minute later, offers them again.
+     */
+    private function hasRateSlot(VerificationPromotionEmail $config): bool
+    {
+        return app(WarmupRateLimiter::class)
+            ->forAccount(SendingAccount::forProvider($config->provider, $config->credentialId()))
+            ->attempt()
+            ->allowed;
     }
 
     private function skipped(string $why, ?string $email = null): void

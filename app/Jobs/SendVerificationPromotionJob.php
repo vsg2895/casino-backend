@@ -11,8 +11,11 @@ use App\Models\VerificationPromotionSend;
 use App\Models\Unsubscribe;
 use App\Models\VerificationPromotionEmail;
 use App\Services\Mail\PromotionMailerFactory;
+use App\Services\Mail\WarmupRateLimiter;
 use App\Services\PostVerificationPromotionEmailService;
 use App\Support\Mail\MailCredential;
+use App\Support\Mail\PacedDelivery;
+use App\Support\Mail\SendingAccount;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -61,6 +64,13 @@ use Throwable;
  * configured behaviour, not a fallback: an unset key throws rather than
  * silently switching transport. Mailgun and stored-key SendGrid rows still
  * resolve their own admin-managed credential.
+ *
+ * PACED PER SENDING ACCOUNT since 2026-11-30. One message per person looks
+ * transactional, but the sweep queues up to
+ * `promotions.verification_dispatch_limit` of them a minute through the same
+ * mailbox Schedule Setting uses, so in aggregate this is a bulk stream and is
+ * counted in the same window. {@see hasRateSlot()} for why the slot is taken
+ * without blocking, unlike a paced batch.
  *
  * Runs on the LOW queue with the other marketing mail.
  */
@@ -270,6 +280,22 @@ class SendVerificationPromotionJob implements ShouldQueue
             return true;
         }
 
+        /*
+         * ── THE SEND-RATE WINDOW ─────────────────────────────────────────────
+         *
+         * Checked HERE, after the transport is resolved and before anything is
+         * written, because a refusal has to cost nothing: there is no claim to
+         * hand back, no history row, and WarmupRateLimiter::attempt() records a
+         * timestamp only when it allows the send. Nothing below it moved — the
+         * gates, the claim, the send and the recording are in the order they
+         * were.
+         */
+        if (! $this->hasRateSlot($config)) {
+            $this->skipped('the sending account has no free send-rate slot right now', $newsletter->email);
+
+            return true;
+        }
+
         // ── The claim. Exactly one caller wins. ──────────────────────────────
         if (! $this->claim($newsletter)) {
             return true;
@@ -328,6 +354,34 @@ class SendVerificationPromotionJob implements ShouldQueue
      * A NULL verified_at (never confirmed, or a row predating the column) is
      * treated as "not elapsed", so it can never be sent to.
      */
+    /**
+     * Take a slot in this account's rolling send window, or report that none is
+     * free.
+     *
+     * The SAME window every bulk stream shares — Schedule Setting, receiver
+     * campaigns, warmup — keyed by {@see SendingAccount} on the transport this
+     * feature is configured with. So a sweep and a campaign going out through
+     * one mailbox cannot between them put more than WARMUP_EMAILS_PER_MINUTE
+     * into a minute, which is the whole point: one message per person reads as
+     * transactional, but the sweep queues up to
+     * `promotions.verification_dispatch_limit` of them every minute.
+     *
+     * NON-BLOCKING, where a paced batch waits ({@see PacedDelivery}). A batch
+     * has more addresses coming and can afford to sleep for its next slot; this
+     * job is inside the address lock, and parking there for up to a whole
+     * window could outlast VerificationPromotionSend::SEND_LOCK_SECONDS
+     * and let a second worker mail the same person. So a refusal means "not
+     * this run", not "not at all": the subscriber keeps no claim and
+     * the sweep, which runs every minute, offers them again.
+     */
+    private function hasRateSlot(VerificationPromotionEmail $config): bool
+    {
+        return app(WarmupRateLimiter::class)
+            ->forAccount(SendingAccount::forProvider($config->provider, $config->credentialId()))
+            ->attempt()
+            ->allowed;
+    }
+
     /**
      * Record why this subscriber was not sent to.
      *
