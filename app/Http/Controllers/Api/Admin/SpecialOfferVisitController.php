@@ -190,6 +190,31 @@ class SpecialOfferVisitController extends Controller
             $query->where('vpn_suspected', true);
         }
 
+        /*
+         * HOW MANY OPENS IT TAKES TO QUALIFY.
+         *
+         * Two inputs, ONE predicate. `repeat_only` is the checkbox for the
+         * common case and is nothing but `min_opens = 2`, so the two are
+         * resolved to a single threshold here rather than applied as two
+         * WHEREs — stacking them would add the correlated subquery twice to
+         * say something the larger of the two already says.
+         *
+         * Applied in filtered(), not on the listing alone, so the badge, the
+         * tiles and the rows all describe the same set — the whole reason
+         * this project funnels every admin screen through one builder.
+         *
+         * A non-numeric or absent `min_opens` is 0 through integer(), and
+         * anything below 2 is a no-op inside the scope.
+         */
+        $minOpens = max(
+            $request->integer('min_opens'),
+            $request->boolean('repeat_only') ? 2 : 0,
+        );
+
+        if ($minOpens >= 2) {
+            $query->minOpens($minOpens);
+        }
+
         if ($request->boolean('has_ipv6')) {
             $query->whereHas('ips', static fn (Builder $ip): Builder => $ip->where('ip_version', 6));
         }

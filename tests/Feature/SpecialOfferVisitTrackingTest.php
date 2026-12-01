@@ -469,6 +469,255 @@ class SpecialOfferVisitTrackingTest extends TestCase
         $this->assertSame([3, 5], $rows);
     }
 
+    public function test_the_repeat_filter_keeps_a_reload_that_never_made_a_second_record(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        // Opened twice inside the window: ONE record, open_count 2, and no
+        // sibling row to find. A filter written against the record count
+        // would drop exactly this visitor.
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.50'])->assertStatus(201);
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.50'])->assertStatus(201);
+
+        // Opened once and never again.
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.77'])->assertStatus(201);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $rows = $this->getJson('/api/v1/admin/special-offer-visits?repeat_only=1')
+            ->assertOk()
+            ->json('data');
+
+        $this->assertCount(1, $rows);
+        $this->assertSame('203.0.113.50', $rows[0]['primary_ip']);
+    }
+
+    public function test_the_repeat_filter_keeps_a_visitor_who_came_back_later(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.50'])->assertStatus(201);
+        $this->travel(31)->minutes();
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.50'])->assertStatus(201);
+
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.77'])->assertStatus(201);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // Two records, one open each — the repeat is only visible across them.
+        $rows = $this->getJson('/api/v1/admin/special-offer-visits?repeat_only=1')
+            ->assertOk()
+            ->json('data');
+
+        $this->assertCount(2, $rows);
+        $this->assertSame(['203.0.113.50', '203.0.113.50'], array_column($rows, 'primary_ip'));
+    }
+
+    public function test_the_repeat_filter_does_not_pool_visits_that_have_no_address(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        // Two unidentifiable visits, one open each. Totalling them would make
+        // a repeat visitor out of two different people.
+        foreach ([1, 1] as $opens) {
+            SpecialOfferVisit::create([
+                'special_offer_id' => $offer->id,
+                'site_id'          => $this->site->id,
+                'visit_uuid'       => (string) Str::uuid(),
+                'primary_ip'       => null,
+                'open_count'       => $opens,
+            ]);
+        }
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $this->getJson('/api/v1/admin/special-offer-visits?repeat_only=1')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_the_same_address_on_two_different_offers_is_not_a_repeat(): void
+    {
+        $first = $this->offer('special-offers');
+        $second = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        $this->track($this->payload($first), $headers)->assertStatus(201);
+        $this->track($this->payload($second), $headers)->assertStatus(201);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // One open of each offer. The same person, but neither LINK was
+        // opened twice, which is what the filter is about.
+        $this->getJson('/api/v1/admin/special-offer-visits?repeat_only=1')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_the_badge_and_the_tiles_agree_with_the_filtered_rows(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.50'])->assertStatus(201);
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.50'])->assertStatus(201);
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.77'])->assertStatus(201);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // /count and /stats share the controller's filtered() builder with the
+        // listing. A filter that reached only the listing would leave the
+        // badge above the table describing a different set.
+        $this->getJson('/api/v1/admin/special-offer-visits/count?repeat_only=1')
+            ->assertOk()
+            ->assertJsonPath('total', 1);
+
+        $this->getJson('/api/v1/admin/special-offer-visits/stats?repeat_only=1')
+            ->assertOk()
+            ->assertJsonPath('visits_total', 1);
+
+        // And without it, everything is still there.
+        $this->getJson('/api/v1/admin/special-offer-visits/count')
+            ->assertOk()
+            ->assertJsonPath('total', 2);
+    }
+
+    /**
+     * Three visitors on one offer, with the opens arranged so that every
+     * threshold between 2 and 5 separates them differently.
+     *
+     * @return array{reloader: string, returner: string, single: string}
+     */
+    private function seedOpenCounts(SpecialOffer $offer): array
+    {
+        $make = function (string $ip, int $opens): void {
+            // Written directly rather than tracked: the dedup window would
+            // need 30 simulated minutes per open, and what is under test is
+            // the threshold, not the recorder.
+            SpecialOfferVisit::create([
+                'special_offer_id' => $offer->id,
+                'site_id'          => $this->site->id,
+                'visit_uuid'       => (string) Str::uuid(),
+                'primary_ip'       => $ip,
+                'open_count'       => $opens,
+            ]);
+        };
+
+        // Four opens, ONE record — the visitor who kept reloading.
+        $make('203.0.113.10', 4);
+
+        // Three opens spread over three records — the visitor who came back.
+        $make('203.0.113.12', 1);
+        $make('203.0.113.12', 1);
+        $make('203.0.113.12', 1);
+
+        // Opened once, never again.
+        $make('203.0.113.11', 1);
+
+        return ['reloader' => '203.0.113.10', 'returner' => '203.0.113.12', 'single' => '203.0.113.11'];
+    }
+
+    /** @return array<string, int> address => how many rows the filter kept */
+    private function filteredAddresses(string $query): array
+    {
+        $rows = $this->getJson('/api/v1/admin/special-offer-visits'.$query)
+            ->assertOk()
+            ->json('data');
+
+        $counts = array_count_values(array_map(static fn (array $r): string => (string) $r['primary_ip'], $rows));
+
+        // Sorted, because the listing orders by created_at and these rows are
+        // all written in the same second — key ORDER would otherwise decide
+        // whether an assertSame passes.
+        ksort($counts);
+
+        return $counts;
+    }
+
+    public function test_the_threshold_counts_opens_and_not_records(): void
+    {
+        $offer = $this->offer('special-offers');
+        $ips = $this->seedOpenCounts($offer);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // At 3: the reloader's single record qualifies on its own count, and
+        // the returner's three records qualify on their sum. Counting RECORDS
+        // would have dropped the first and counting only the row's own column
+        // would have dropped the second.
+        $this->assertSame(
+            [$ips['reloader'] => 1, $ips['returner'] => 3],
+            $this->filteredAddresses('?min_opens=3')
+        );
+    }
+
+    public function test_a_higher_threshold_narrows_it_further(): void
+    {
+        $offer = $this->offer('special-offers');
+        $ips = $this->seedOpenCounts($offer);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // 4 opens in one record survives; 3 across three records does not.
+        $this->assertSame([$ips['reloader'] => 1], $this->filteredAddresses('?min_opens=4'));
+        $this->assertSame([], $this->filteredAddresses('?min_opens=5'));
+    }
+
+    public function test_the_checkbox_is_exactly_a_threshold_of_two(): void
+    {
+        $offer = $this->offer('special-offers');
+        $this->seedOpenCounts($offer);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $this->assertSame(
+            $this->filteredAddresses('?repeat_only=1'),
+            $this->filteredAddresses('?min_opens=2')
+        );
+    }
+
+    public function test_the_two_inputs_together_take_the_larger_threshold(): void
+    {
+        $offer = $this->offer('special-offers');
+        $ips = $this->seedOpenCounts($offer);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // The checkbox must not weaken a stricter number the operator typed.
+        $this->assertSame([$ips['reloader'] => 1], $this->filteredAddresses('?min_opens=4&repeat_only=1'));
+    }
+
+    public function test_a_threshold_below_two_filters_nothing(): void
+    {
+        $offer = $this->offer('special-offers');
+        $this->seedOpenCounts($offer);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $unfiltered = $this->filteredAddresses('');
+
+        // Every record has at least one open, so `>= 1` can only cost two
+        // correlated subqueries to keep everything. Garbage reads as absent.
+        $this->assertSame($unfiltered, $this->filteredAddresses('?min_opens=1'));
+        $this->assertSame($unfiltered, $this->filteredAddresses('?min_opens=0'));
+        $this->assertSame($unfiltered, $this->filteredAddresses('?min_opens=nonsense'));
+    }
+
+    public function test_the_badge_follows_the_threshold(): void
+    {
+        $offer = $this->offer('special-offers');
+        $this->seedOpenCounts($offer);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $this->getJson('/api/v1/admin/special-offer-visits/count?min_opens=4')
+            ->assertOk()
+            ->assertJsonPath('total', 1);
+
+        $this->getJson('/api/v1/admin/special-offer-visits/stats?min_opens=4')
+            ->assertOk()
+            ->assertJsonPath('visits_total', 1);
+    }
+
     // ── phase 2 ─────────────────────────────────────────────────────────────
 
     private function phaseTwo(string $uuid, array $body): \Illuminate\Testing\TestResponse

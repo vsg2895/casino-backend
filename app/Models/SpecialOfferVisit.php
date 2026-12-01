@@ -182,17 +182,88 @@ class SpecialOfferVisit extends Model
      */
     public function scopeWithIpOfferOpens(Builder $query): Builder
     {
-        $sameIpAndOffer = static fn (string $aggregate): QueryBuilder => DB::table('special_offer_visits as same_ip_offer')
-            ->selectRaw($aggregate)
-            ->whereColumn('same_ip_offer.special_offer_id', 'special_offer_visits.special_offer_id')
-            ->whereColumn('same_ip_offer.primary_ip', 'special_offer_visits.primary_ip');
-
         return $query
             ->select('special_offer_visits.*')
             ->addSelect([
-                'ip_offer_opens'  => $sameIpAndOffer('COALESCE(SUM(same_ip_offer.open_count), 0)'),
-                'ip_offer_visits' => $sameIpAndOffer('COUNT(*)'),
+                'ip_offer_opens'  => self::sameIpAndOffer('COALESCE(SUM(same_ip_offer.open_count), 0)'),
+                'ip_offer_visits' => self::sameIpAndOffer('COUNT(*)'),
             ]);
+    }
+
+    /**
+     * Only the rows whose address opened this offer at least `$minimum` times.
+     *
+     * TWO CONDITIONS, because a repeat hides in two different places and a
+     * filter that knows only one of them lies:
+     *
+     *   open_count >= n  — the repeats the 30-minute window folded into this
+     *                      very row. These have no second row to find, so a
+     *                      filter looking for siblings would miss exactly the
+     *                      visitor who reloaded, which is the commonest
+     *                      repeat there is.
+     *   SUM(...) >= n    — repeats spread over several rows, i.e. someone who
+     *                      came back later.
+     *
+     * OR, not AND: either one on its own meets the threshold. For a row that
+     * HAS an address the first test is redundant — the sum includes the row's
+     * own count — so what the OR really buys is the NULL case below.
+     *
+     * The subquery is the same correlated lookup withIpOfferOpens() uses and
+     * is served by so_visits_dedup_idx. It is written as a WHERE rather than
+     * a HAVING on the aggregate so that count() and stats() can apply it too
+     * — all three go through the controller's one filtered() builder, and a
+     * filter that only reached the listing would make the badge describe a
+     * different set from the rows under it.
+     *
+     * A row with no primary_ip is judged on its own open_count alone: the
+     * subquery's NULL = NULL is false, which is correct, because unknown
+     * addresses are not one visitor.
+     *
+     * A threshold below 2 is a no-op and says so by returning the query
+     * untouched: every row has at least one open, so `>= 1` would add two
+     * correlated subqueries to filter nothing out.
+     *
+     * @param  Builder<SpecialOfferVisit>  $query
+     * @return Builder<SpecialOfferVisit>
+     */
+    public function scopeMinOpens(Builder $query, int $minimum): Builder
+    {
+        if ($minimum < 2) {
+            return $query;
+        }
+
+        return $query->where(static function (Builder $inner) use ($minimum): void {
+            $inner
+                ->where('special_offer_visits.open_count', '>=', $minimum)
+                ->orWhere(self::sameIpAndOffer('COALESCE(SUM(same_ip_offer.open_count), 0)'), '>=', $minimum);
+        });
+    }
+
+    /**
+     * "Repeat visitors" — the threshold everyone actually wants, named.
+     *
+     * An alias rather than its own implementation: a repeat visitor IS
+     * someone with at least two opens, and two copies of that predicate would
+     * eventually disagree.
+     *
+     * @param  Builder<SpecialOfferVisit>  $query
+     * @return Builder<SpecialOfferVisit>
+     */
+    public function scopeRepeatOpensOnly(Builder $query): Builder
+    {
+        return $query->minOpens(2);
+    }
+
+    /**
+     * The correlated lookup both of the above are built from: every row with
+     * the same address AND the same offer as the row being read.
+     */
+    private static function sameIpAndOffer(string $aggregate): QueryBuilder
+    {
+        return DB::table('special_offer_visits as same_ip_offer')
+            ->selectRaw($aggregate)
+            ->whereColumn('same_ip_offer.special_offer_id', 'special_offer_visits.special_offer_id')
+            ->whereColumn('same_ip_offer.primary_ip', 'special_offer_visits.primary_ip');
     }
 
     public function scopeForSite(Builder $query, int $siteId): Builder
