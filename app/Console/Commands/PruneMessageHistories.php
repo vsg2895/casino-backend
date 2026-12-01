@@ -24,8 +24,8 @@ use Illuminate\Support\Facades\Schema;
  *
  * ── What it prunes, and by what ─────────────────────────────────────────────
  *
- * One stream per tab of Email History, plus the webhook event log that feeds
- * the UniOne one:
+ * One stream per tab of Email History EXCEPT Schedules (see below), plus the
+ * webhook event log that feeds the UniOne one:
  *
  *   promotion          promotion_email_histories     sent_date
  *   post-verification  verification_promotion_sends  sent_at
@@ -48,6 +48,22 @@ use Illuminate\Support\Facades\Schema;
  * not: they are the daily claim that stops a receiver being mailed twice, and a
  * credential may carry a cooldown measured in months. Deleting a row there
  * would let an address be mailed again, which is a send decision, not a tidy-up.
+ *
+ * `schedule_send_histories` — the Schedule tab — is the same trap and is the
+ * reason the list above is not "every tab". It is a log AND the record the
+ * schedule COOLDOWN reads ({@see \App\Models\ScheduleSendHistory::scopeResting()}):
+ * "has this address already had this site's template inside `cooldown_days`".
+ * `EmailSchedule::MAX_COOLDOWN_DAYS` is 365, so a two-month window would delete
+ * rows a year-long cooldown is still relying on and quietly re-open every one
+ * of them. A nightly job must not make a send decision, so this table has no
+ * automatic retention: it is emptied deliberately with
+ * `histories:clear --type=schedule`, which says what it is doing first.
+ *
+ * Pruning it safely is possible — never inside
+ * `max(cooldown_days)` over the ACTIVE schedules, plus the jitter — and it is
+ * worth doing once the table is big enough to care about. It is not done here
+ * because that is a different command's worth of care, not a seventh row in
+ * this table.
  *
  * Every other stream was checked for the same trap before being added here. The
  * promotion history's 24-hour dedup reads one day; the post-verification

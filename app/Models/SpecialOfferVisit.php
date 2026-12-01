@@ -9,6 +9,8 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Facades\DB;
 
 /**
  * One visit to one Special Offer page.
@@ -47,6 +49,7 @@ class SpecialOfferVisit extends Model
         'ip_mismatch',
         'vpn_suspected',
         'unique_ip_count',
+        'open_count',
         'consent',
     ];
 
@@ -57,6 +60,7 @@ class SpecialOfferVisit extends Model
             'ip_mismatch'     => 'boolean',
             'vpn_suspected'   => 'boolean',
             'unique_ip_count' => 'integer',
+            'open_count'      => 'integer',
         ];
     }
 
@@ -145,6 +149,50 @@ class SpecialOfferVisit extends Model
         }
 
         return $this->browser_timezone !== $ipTimezone;
+    }
+
+    /**
+     * Add "how often has THIS address opened THIS offer" to every row.
+     *
+     * TWO NUMBERS, because the dedup window makes them different questions
+     * and showing only one of them misleads:
+     *
+     *   ip_offer_opens  — every open, repeats inside the 30-minute window
+     *                     included. This is the number an operator means by
+     *                     "how many times did that IP open the link".
+     *   ip_offer_visits — how many ROWS those opens are spread across, i.e.
+     *                     how many separate sessions. Four opens in one row is
+     *                     someone reloading; four opens in four rows is
+     *                     someone coming back on four different days.
+     *
+     * Correlated subselects rather than a GROUP BY join: the listing is
+     * simple-paginated at 50 rows and each subquery is a range scan on
+     * so_visits_dedup_idx, whose leading columns are exactly
+     * (primary_ip, special_offer_id). A join would have to aggregate the whole
+     * table to answer for one page.
+     *
+     * A row with no primary_ip gets 0 from both, because the join condition
+     * is NULL = NULL. That is correct rather than unfortunate: "we could not
+     * establish an address" is not an identity and must never be grouped with
+     * other unidentifiable visitors. The Resource reports such a row's own
+     * open_count instead.
+     *
+     * @param  Builder<SpecialOfferVisit>  $query
+     * @return Builder<SpecialOfferVisit>
+     */
+    public function scopeWithIpOfferOpens(Builder $query): Builder
+    {
+        $sameIpAndOffer = static fn (string $aggregate): QueryBuilder => DB::table('special_offer_visits as same_ip_offer')
+            ->selectRaw($aggregate)
+            ->whereColumn('same_ip_offer.special_offer_id', 'special_offer_visits.special_offer_id')
+            ->whereColumn('same_ip_offer.primary_ip', 'special_offer_visits.primary_ip');
+
+        return $query
+            ->select('special_offer_visits.*')
+            ->addSelect([
+                'ip_offer_opens'  => $sameIpAndOffer('COALESCE(SUM(same_ip_offer.open_count), 0)'),
+                'ip_offer_visits' => $sameIpAndOffer('COUNT(*)'),
+            ]);
     }
 
     public function scopeForSite(Builder $query, int $siteId): Builder

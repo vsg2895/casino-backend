@@ -33,6 +33,10 @@ final class SpecialOfferVisitRecorder
      * numbers in the admin mean. Thirty minutes is the ordinary analytics
      * session window — long enough to cover a reload or a back-button return,
      * short enough that a revisit after lunch is its own row.
+     *
+     * Merged is not lost: each hit folded into an existing row still
+     * increments its `open_count`, so the admin can show how many times one
+     * address opened one offer without the window being widened or dropped.
      */
     private const int DEDUP_MINUTES = 30;
 
@@ -63,8 +67,12 @@ final class SpecialOfferVisitRecorder
         $resolved = $this->ips->resolve($request);
 
         return DB::transaction(function () use ($resolved, $offer, $site, $payload, $userAgent, $agent, $request): SpecialOfferVisit {
-            $visit = $this->findRecentVisit($resolved['primary'], $offer->id)
-                ?? new SpecialOfferVisit(['visit_uuid' => $payload['visit_uuid']]);
+            $reused = $this->findRecentVisit($resolved['primary'], $offer->id);
+
+            $visit = $reused ?? new SpecialOfferVisit([
+                'visit_uuid' => $payload['visit_uuid'],
+                'open_count' => 1,
+            ]);
 
             $visit->fill([
                 'special_offer_id' => $offer->id,
@@ -83,6 +91,26 @@ final class SpecialOfferVisitRecorder
                 'os'               => $agent['os'],
                 'consent'          => $payload['consent'] ?? null,
             ])->save();
+
+            /*
+             * THE REPEAT OPEN, counted and nothing more.
+             *
+             * The dedup decision above is untouched: the same row is still
+             * reused and no second row appears. What changes is that the
+             * second open stops being invisible. increment() is one atomic
+             * `open_count = open_count + 1` statement, so two concurrent hits
+             * on the same row cannot both read 3 and both write 4 — which a
+             * read-modify-write through fill() would allow, and which would
+             * under-count exactly the visitor who clicks fastest. It also
+             * bumps `updated_at`, which is therefore the LAST open, while
+             * `created_at` stays the first.
+             *
+             * Only phase 1 counts. The phase-2 beacon retries by design and
+             * is not an open.
+             */
+            if ($reused !== null) {
+                $visit->increment('open_count');
+            }
 
             $this->storeRows($visit, $resolved['rows']);
 

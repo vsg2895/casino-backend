@@ -133,6 +133,30 @@ Schedule::command('histories:prune')
     ->name('prune-message-histories');
 
 /*
+ * Retire Special Offer visitor tracking past thirty days.
+ *
+ * `special_offer_visits` (+ `special_offer_visit_ips`) is the only table in the
+ * schema that VISITORS write to — a row per view of every offer page across
+ * every site — and it had no retention story at all. The rows are IP addresses,
+ * geography and user agents, so this is a privacy obligation as much as
+ * housekeeping, the same argument as the two prunes above.
+ *
+ * Thirty days because that is the horizon the screen itself has: its tiles are
+ * today / 7d / 30d, and nothing in the admin asks about the 31st day.
+ *
+ * 03:40 sits clear of the other scheduled work (histories 03:00, validation
+ * 03:20, search reindex 04:10). `--force` because an unattended run has no one
+ * to answer the confirmation prompt, and the command refuses rather than
+ * guessing. `withoutOverlapping` because the FIRST run after this deploys
+ * clears everything older than a month in one go and may be long; every night
+ * after that it is one day's tail.
+ */
+Schedule::command('special-offer-visits:prune --force')
+    ->dailyAt('03:40')
+    ->withoutOverlapping()
+    ->name('prune-special-offer-visits');
+
+/*
  * Rebuild the search index nightly.
  *
  * The index is derived data: observers keep it current as content is saved, but

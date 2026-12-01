@@ -57,6 +57,31 @@ class SpecialOfferVisitResource extends JsonResource
             'is_hosting'       => $primary?->is_hosting ?? false,
             'unique_ip_count'  => $this->unique_ip_count,
 
+            /*
+             * HOW OFTEN THE LINK WAS OPENED.
+             *
+             * `open_count` is this row's own: the first open plus every repeat
+             * the 30-minute dedup window folded into it. `ip_offer_opens` is
+             * the same address against the same offer across ALL rows — the
+             * number the screen's "Opens" column shows — and
+             * `ip_offer_visits` says how many rows those opens are spread
+             * over, which separates one person reloading from one person
+             * coming back on four days.
+             *
+             * The two totals are added by SpecialOfferVisit::withIpOfferOpens()
+             * and are absent on any query that does not apply it, so they fall
+             * back to this row alone rather than silently reporting 0. A row
+             * with no primary_ip gets the same fallback: an unknown address is
+             * not an identity and is never grouped with other unknowns.
+             */
+            'open_count'       => (int) ($this->open_count ?? 1),
+            'ip_offer_opens'   => $this->ipOfferTotal('ip_offer_opens', (int) ($this->open_count ?? 1)),
+            'ip_offer_visits'  => $this->ipOfferTotal('ip_offer_visits', 1),
+
+            // The LAST open, not the first: created_at opened the row and
+            // every repeat since has touched this.
+            'last_opened_at'   => $this->updated_at?->toIso8601String(),
+
             // The two client probes, pulled out for their own columns.
             'client_ipv4'      => $this->typedIp('client_ipv4'),
             'client_ipv6'      => $this->typedIp('client_ipv6'),
@@ -82,6 +107,21 @@ class SpecialOfferVisitResource extends JsonResource
 
             'ips'              => SpecialOfferVisitIpResource::collection($this->whenLoaded('ips')),
         ];
+    }
+
+    /**
+     * One of the aggregates from withIpOfferOpens(), or the fallback when the
+     * query did not add it or the row has no address to group by.
+     */
+    private function ipOfferTotal(string $attribute, int $fallback): int
+    {
+        $value = $this->resource->getAttribute($attribute);
+
+        if ($this->primary_ip === null || $value === null) {
+            return $fallback;
+        }
+
+        return (int) $value;
     }
 
     private function typedIp(string $type): ?string

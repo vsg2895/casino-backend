@@ -34,6 +34,13 @@ class SpecialOfferVisitController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $visits = $this->filtered($request)
+            /*
+             * Added HERE and not inside filtered(), because filtered() is
+             * shared with count() and stats(). Those two aggregate the set;
+             * giving them two correlated subselects per row would make them
+             * pay for a number they never read.
+             */
+            ->withIpOfferOpens()
             ->with([
                 'site:id,name,slug',
                 'specialOffer:id,title,slug,casino_id',
@@ -54,6 +61,13 @@ class SpecialOfferVisitController extends Controller
 
     public function show(SpecialOfferVisit $specialOfferVisit): SpecialOfferVisitResource
     {
+        // Route-model binding fetched the row without the aggregates, so the
+        // detail dialog would otherwise fall back to this row's own count and
+        // disagree with the Opens column that opened it.
+        $specialOfferVisit = SpecialOfferVisit::withIpOfferOpens()
+            ->whereKey($specialOfferVisit->getKey())
+            ->firstOrFail();
+
         $specialOfferVisit->load([
             'site:id,name,slug',
             'specialOffer:id,title,slug,casino_id',

@@ -11,9 +11,11 @@ use App\Models\Site;
 use App\Models\SpecialOffer;
 use App\Models\SpecialOfferVisit;
 use App\Models\SpecialOfferVisitIp;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -299,6 +301,172 @@ class SpecialOfferVisitTrackingTest extends TestCase
         $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.51'])->assertStatus(201);
 
         $this->assertDatabaseCount('special_offer_visits', 2);
+    }
+
+    // ── how many times the link was opened ──────────────────────────────────
+
+    public function test_a_repeat_open_inside_the_window_is_counted_on_the_row_it_reuses(): void
+    {
+        $offer = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        // THE POINT OF THE COLUMN: still one row — the dedup rule is
+        // unchanged — but the three opens are no longer indistinguishable
+        // from one.
+        $this->assertDatabaseCount('special_offer_visits', 1);
+        $this->assertSame(3, SpecialOfferVisit::sole()->open_count);
+    }
+
+    public function test_the_last_open_moves_while_the_first_one_stays(): void
+    {
+        $offer = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        Carbon::setTestNow('2026-12-01 10:00:00');
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        Carbon::setTestNow('2026-12-01 10:20:00');
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        $visit = SpecialOfferVisit::sole();
+
+        // A repeat open writes no new VALUES — same address, same agent — so
+        // save() finds nothing dirty and would leave updated_at untouched.
+        // The counter's own UPDATE is what keeps "last open" honest.
+        $this->assertSame('2026-12-01 10:00:00', $visit->created_at->toDateTimeString());
+        $this->assertSame('2026-12-01 10:20:00', $visit->updated_at->toDateTimeString());
+
+        Carbon::setTestNow();
+    }
+
+    public function test_an_open_after_the_window_starts_a_new_record_at_one(): void
+    {
+        $offer = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        $this->travel(31)->minutes();
+
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        $this->assertDatabaseCount('special_offer_visits', 2);
+        $this->assertSame([2, 1], SpecialOfferVisit::orderBy('id')->pluck('open_count')->all());
+    }
+
+    public function test_a_phase_two_beacon_is_not_an_open(): void
+    {
+        $offer = $this->offer('special-offers');
+        $uuid = (string) Str::uuid();
+
+        $this->track($this->payload($offer, ['visit_uuid' => $uuid]), ['REMOTE_ADDR' => '203.0.113.50'])
+            ->assertStatus(201);
+
+        // The beacon retries by design. Counting it would turn one open into
+        // two for every visitor whose first POST was slow.
+        $this->phaseTwo($uuid, ['client_ipv4' => '198.51.100.7']);
+        $this->phaseTwo($uuid, ['client_ipv4' => '198.51.100.7']);
+
+        $this->assertSame(1, SpecialOfferVisit::sole()->open_count);
+    }
+
+    public function test_the_admin_listing_totals_the_opens_of_one_address_on_one_offer(): void
+    {
+        $offer = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        // Two opens folded into one record, then a third in a record of its
+        // own: 3 opens across 2 records.
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+        $this->travel(31)->minutes();
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        // A different address on the same offer, which must not be added in.
+        $this->track($this->payload($offer), ['REMOTE_ADDR' => '203.0.113.77'])->assertStatus(201);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $rows = collect($this->getJson('/api/v1/admin/special-offer-visits')->assertOk()->json('data'))
+            ->keyBy('primary_ip');
+
+        $this->assertSame(3, $rows['203.0.113.50']['ip_offer_opens']);
+        $this->assertSame(2, $rows['203.0.113.50']['ip_offer_visits']);
+        $this->assertSame(1, $rows['203.0.113.77']['ip_offer_opens']);
+        $this->assertSame(1, $rows['203.0.113.77']['ip_offer_visits']);
+    }
+
+    public function test_the_same_address_on_another_offer_is_a_separate_count(): void
+    {
+        $first = $this->offer('special-offers');
+        $second = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        $this->track($this->payload($first), $headers)->assertStatus(201);
+        $this->track($this->payload($first), $headers)->assertStatus(201);
+        $this->track($this->payload($second), $headers)->assertStatus(201);
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $rows = collect($this->getJson('/api/v1/admin/special-offer-visits')->assertOk()->json('data'))
+            ->keyBy('special_offer_id');
+
+        $this->assertSame(2, $rows[$first->id]['ip_offer_opens']);
+        $this->assertSame(1, $rows[$second->id]['ip_offer_opens']);
+    }
+
+    public function test_the_detail_endpoint_reports_the_same_totals_as_the_listing(): void
+    {
+        $offer = $this->offer('special-offers');
+        $headers = ['REMOTE_ADDR' => '203.0.113.50'];
+
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+        $this->track($this->payload($offer), $headers)->assertStatus(201);
+
+        $visit = SpecialOfferVisit::sole();
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        // Route-model binding fetches the row on its own, so the detail view
+        // has to re-apply the aggregates or it quietly disagrees with the
+        // column the operator clicked.
+        $this->getJson("/api/v1/admin/special-offer-visits/{$visit->id}")
+            ->assertOk()
+            ->assertJsonPath('data.open_count', 2)
+            ->assertJsonPath('data.ip_offer_opens', 2)
+            ->assertJsonPath('data.ip_offer_visits', 1);
+    }
+
+    public function test_a_visit_with_no_address_reports_its_own_count_and_is_not_pooled(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        // NULL IS NOT AN IDENTITY. Two visits we could not place must never
+        // be totalled together as though they were one visitor.
+        foreach ([3, 5] as $opens) {
+            SpecialOfferVisit::create([
+                'special_offer_id' => $offer->id,
+                'site_id'          => $this->site->id,
+                'visit_uuid'       => (string) Str::uuid(),
+                'primary_ip'       => null,
+                'open_count'       => $opens,
+            ]);
+        }
+
+        $this->actingAs(User::factory()->create(), 'sanctum');
+
+        $rows = collect($this->getJson('/api/v1/admin/special-offer-visits')->assertOk()->json('data'))
+            ->pluck('ip_offer_opens')
+            ->sort()
+            ->values()
+            ->all();
+
+        $this->assertSame([3, 5], $rows);
     }
 
     // ── phase 2 ─────────────────────────────────────────────────────────────
