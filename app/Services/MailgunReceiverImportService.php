@@ -110,10 +110,16 @@ final class MailgunReceiverImportService
                 continue;
             }
 
-            // One query for addresses we already hold. `withTrashed` matters:
-            // a soft-deleted receiver still occupies the unique index, so
-            // inserting it again would throw rather than silently duplicate.
-            $existing = $model::withTrashed()
+            // One query for addresses we already hold.
+            //
+            // This used to be `withTrashed()`, and had to be: a soft-deleted
+            // receiver still occupied the unique index, so inserting it again
+            // would throw. It also made every address an operator had deleted
+            // in the panel come back as a DUPLICATE on the next upload, of a
+            // row the same panel refused to show them. The lists no longer soft
+            // delete (see CampaignReceiver), so a row counted here is a row
+            // that is really on the list.
+            $existing = $model::query()
                 ->whereIn('email', $emails)
                 ->pluck('email')
                 ->all();
@@ -185,7 +191,7 @@ final class MailgunReceiverImportService
             // One id lookup per batch, and only when tags were chosen — so an
             // untagged import issues exactly the queries it always did.
             if ($tagIds !== [] && $taggable !== []) {
-                $model::withTrashed()
+                $model::query()
                     ->whereIn('email', $taggable)
                     ->pluck('id')
                     ->chunk(500)

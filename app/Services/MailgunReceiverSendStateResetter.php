@@ -40,9 +40,9 @@ use Illuminate\Database\Eloquent\Builder;
  * tidy a column would throw away the only audit trail of who was mailed when.
  * The two disagreeing after a reset is expected.
  *
- * Soft-deleted receivers are included. A restored row carrying counters from
- * before the reset would sit in exactly the state this exists to make
- * impossible.
+ * Every row on the list is covered, because every row on the list is mailable:
+ * the lists no longer soft-delete, so there is no hidden row that could come
+ * back carrying counters from before the reset.
  */
 class MailgunReceiverSendStateResetter
 {
@@ -100,7 +100,7 @@ class MailgunReceiverSendStateResetter
 
             // toBase(): an Eloquent update() would silently add updated_at and
             // overwrite the real edit time on every row in the table.
-            $updated = $this->receiverModel::withTrashed()->whereKey($ids)->toBase()->update($values);
+            $updated = $this->receiverModel::query()->whereKey($ids)->toBase()->update($values);
 
             // A pass that matches rows but writes none would spin forever.
             if ($updated === 0) {
@@ -120,7 +120,7 @@ class MailgunReceiverSendStateResetter
     /** Receivers still carrying send state. Also what makes the chunk loop terminate. */
     private function query(bool $clearErrors): Builder
     {
-        return $this->receiverModel::withTrashed()
+        return $this->receiverModel::query()
             ->where(static function (Builder $q) use ($clearErrors): void {
                 $q->whereNotNull('last_sent_at')->orWhere('sent_count', '>', 0);
 

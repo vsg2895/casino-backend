@@ -41,8 +41,10 @@ use Illuminate\Support\Facades\DB;
  *    a credential;
  *  - it works in chunks inside a transaction per chunk, so a very large list
  *    neither loads into memory nor holds one long lock;
- *  - soft-deleted receivers are included. They are invisible today but can be
- *    restored, and a restored row with no token is the same defect again.
+ *  - every row on each list is covered. The receiver lists carried `deleted_at`
+ *    when this was written and the query reached those rows too; they no longer
+ *    soft delete, so there are none, and the SoftDeletes branch below survives
+ *    only for a list that might one day have the trait.
  *
  * Not part of DatabaseSeeder: that file is the local bootstrap, and this is a
  * one-off repair of existing production data.
@@ -108,8 +110,8 @@ class ReceiverUnsubscribeTokenSeeder extends Seeder
     }
 
     /**
-     * Rows still missing a token, including soft-deleted ones where the model
-     * has that trait.
+     * Rows still missing a token — including soft-deleted ones, on any list
+     * whose model has that trait. None does today.
      *
      * @param  class-string<TokenAddressable>  $model
      * @return Builder<Model>

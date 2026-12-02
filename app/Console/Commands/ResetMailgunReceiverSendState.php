@@ -78,7 +78,7 @@ class ResetMailgunReceiverSendState extends Command
     private function confirmReset(int $total, bool $clearErrors): bool
     {
         $this->warn(sprintf(
-            'About to clear last_sent_at and sent_count%s on %d receiver(s), including soft-deleted rows.',
+            'About to clear last_sent_at and sent_count%s on %d receiver(s).',
             $clearErrors ? ' and last_error' : '',
             $total,
         ));

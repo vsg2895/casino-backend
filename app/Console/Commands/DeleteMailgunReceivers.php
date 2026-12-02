@@ -6,22 +6,19 @@ namespace App\Console\Commands;
 
 use App\Models\CampaignReceiver;
 use App\Models\MailgunReceiver;
-use App\Models\MailgunSuppression;
+use App\Services\CampaignReceiverPurger;
 use Carbon\Exceptions\InvalidFormatException;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
 /**
- * PERMANENTLY removes addresses from a Custom Receivers list — a real
- * `DELETE FROM mailgun_receivers` (or, with `--list=sendgrid`, from
- * `sendgrid_receivers`), not the soft delete the admin's own Delete button
- * performs.
+ * Removes addresses from a Custom Receivers list in bulk — a real
+ * `DELETE FROM mailgun_receivers`, or, with `--list=sendgrid`, from
+ * `sendgrid_receivers`.
  *
  *   php artisan mailgun:delete-receivers                        → the whole list
- *   php artisan mailgun:delete-receivers --trashed              → only rows already soft-deleted
  *   php artisan mailgun:delete-receivers --email=a@b.com        → one address (repeatable)
  *   php artisan mailgun:delete-receivers --unsubscribed         → only those who opted out
  *   php artisan mailgun:delete-receivers --since=2026-09-01     → only rows added since that day
@@ -29,41 +26,23 @@ use Illuminate\Support\Str;
  *   php artisan mailgun:delete-receivers --force                → no confirmation prompt
  *   php artisan mailgun:delete-receivers --list=sendgrid        → the SendGrid list instead
  *
- * Filters are optional and compose; omitting them all targets every receiver,
- * soft-deleted rows included. There is no soft-delete mode — the admin already
- * has one, and a command whose whole purpose is the permanent delete must not be
- * able to quietly do the recoverable thing instead.
+ * Filters are optional and compose; omitting them all targets every receiver on
+ * the list.
  *
- * WHY THE ADMIN SOFT-DELETES AND THIS DOES NOT
- * {@see \App\Http\Controllers\Api\Admin\MailgunReceiverController::destroy()}
- * keeps the row so it holds its place in the unique index on `email`: a later
- * re-import of the same address is then reported as a duplicate rather than
- * silently resurrecting somebody who was removed on purpose. Hard-deleting gives
- * that protection up, which is the single thing to understand before running
- * this: the address becomes importable again.
+ * EVERY DELETE ON THESE LISTS IS PERMANENT, here and in the admin alike. The
+ * lists used to soft-delete and no longer do: a `deleted_at` row still held the
+ * unique index on `email`, so the importer counted it as a DUPLICATE while the
+ * listing and the COUNT hid it — "Receivers 0 / Imported 0 / Duplicates 52" from
+ * a panel with no way to clear it. The `--trashed` option that swept those rows
+ * up went with the column; there are no trashed rows to sweep.
  *
- * WHICH OPT-OUT SURVIVES, AND HOW
- * `unsubscribed_at` lives on the receiver row, so deleting the row destroys the
- * record of that person's own decision — and with the unique-index guard gone, a
- * re-import would start mailing them again. So every matched receiver carrying
- * `unsubscribed_at` is first written to `mailgun_suppressions`, which is keyed by
- * email and read by {@see MailgunReceiver::scopeNotSuppressed()}: the opt-out
- * then outlives the row and survives any future import. Existing suppression
- * rows are never overwritten (a recorded bounce or complaint is the stronger
- * fact). `--forget-opt-outs` skips this, and is the only way to make the command
- * lose an opt-out.
- *
- * WHAT THE DATABASE DOES WITH THE CHILD ROWS (no cleanup needed here — these are
- * the FK rules in the migrations):
- *   - `receiver_daily_claims` / `sendgrid_receiver_daily_claims`  ON DELETE
- *     CASCADE  — today's claim goes with the
- *     row. Correct: the claim exists to stop a second send to an address that is
- *     about to not exist.
- *   - `mailgun_receiver_sends`, `smtp_receiver_sends` and
- *     `sendgrid_receiver_sends`  ON DELETE SET NULL —
- *     the send history SURVIVES with a null receiver id. Both tables denormalise
- *     `email`, so the audit trail stays readable: it remains the record of what
- *     was actually delivered, which is never destroyed to tidy a list.
+ * This command and the admin's Delete button are the same code —
+ * {@see CampaignReceiverPurger} — so the panel and the CLI cannot drift into
+ * destroying different things. What that code guarantees, and why (the opt-out
+ * carried to `mailgun_suppressions`, the tag links, the FK rules on the claim
+ * and history tables), is documented there rather than repeated here.
+ * `--forget-opt-outs` is the one thing this command adds, and it is the only way
+ * to make a delete lose an opt-out.
  *
  * Rows go in chunks, so a 100k list neither loads into memory nor holds one
  * enormous transaction.
@@ -73,17 +52,13 @@ class DeleteMailgunReceivers extends Command
     protected $signature = 'mailgun:delete-receivers
         {--list=mailgun : Which Custom Receivers list: mailgun or sendgrid}
         {--email=* : Only this address (repeatable). Matched after the same lowercase+trim the column stores.}
-        {--trashed : Only receivers already soft-deleted — empty the recycle bin and nothing else}
         {--unsubscribed : Only receivers who opted out}
         {--since= : Only receivers created on or after this date (Y-m-d)}
         {--forget-opt-outs : Do NOT carry opted-out addresses over to the suppression list}
         {--dry-run : Report what would be deleted and change nothing}
         {--force : Skip the confirmation prompt}';
 
-    protected $description = 'Permanently delete Custom Receivers (hard delete), carrying opt-outs over to the suppression list';
-
-    /** Rows removed per round-trip. */
-    private const int CHUNK = 1000;
+    protected $description = 'Delete Custom Receivers in bulk, carrying opt-outs over to the suppression list';
 
     /** Addresses listed by --dry-run before the count. */
     private const int SAMPLE = 10;
@@ -132,7 +107,7 @@ class DeleteMailgunReceivers extends Command
         [$deleted, $suppressed] = $this->deleteInChunks($emails, $since, $total);
 
         $this->newLine();
-        $this->info(sprintf('Permanently deleted %d receiver(s).', $deleted));
+        $this->info(sprintf('Deleted %d receiver(s).', $deleted));
 
         if ($suppressed > 0) {
             $this->info(sprintf(
@@ -193,23 +168,21 @@ class DeleteMailgunReceivers extends Command
     // ── Selection ────────────────────────────────────────────────────────────
 
     /**
-     * The set to delete. Always `withTrashed()`: a permanent delete that skipped
-     * soft-deleted rows would leave exactly the rows the operator believes they
-     * just removed.
+     * The set to delete.
+     *
+     * Built fresh on every call, including once per chunk of the purge: the
+     * rows a pass removed are gone, so the same query returns the next of them
+     * until it returns none.
      *
      * @param  list<string>  $emails
      * @return Builder<CampaignReceiver>
      */
     private function query(array $emails, ?Carbon $since): Builder
     {
-        $query = $this->model()::withTrashed();
+        $query = $this->model()::query();
 
         if ($emails !== []) {
             $query->whereIn('email', $emails);
-        }
-
-        if ((bool) $this->option('trashed')) {
-            $query->whereNotNull('deleted_at');
         }
 
         if ((bool) $this->option('unsubscribed')) {
@@ -228,7 +201,7 @@ class DeleteMailgunReceivers extends Command
     /** @param  list<string>  $emails */
     private function reportUnmatched(array $emails): void
     {
-        $found = $this->model()::withTrashed()
+        $found = $this->model()::query()
             ->whereIn('email', $emails)
             ->pluck('email')
             ->all();
@@ -250,9 +223,6 @@ class DeleteMailgunReceivers extends Command
         $this->info('Dry run — nothing was deleted.');
         $this->line($this->scope($emails, $since));
         $this->line(sprintf('  Would permanently delete: %d receiver(s)', $total));
-
-        $trashed = $this->query($emails, $since)->whereNotNull('deleted_at')->count();
-        $this->line(sprintf('  Of those, already soft-deleted: %d', $trashed));
 
         $optOuts = $this->query($emails, $since)->whereNotNull('unsubscribed_at')->count();
 
@@ -284,7 +254,7 @@ class DeleteMailgunReceivers extends Command
     private function confirmDeletion(array $emails, ?Carbon $since, int $total): bool
     {
         $this->warn(sprintf(
-            'About to PERMANENTLY delete %d receiver row(s) from the database, soft-deleted rows included.',
+            'About to PERMANENTLY delete %d receiver row(s) from the database.',
             $total,
         ));
         $this->warn($this->scope($emails, $since));
@@ -329,10 +299,6 @@ class DeleteMailgunReceivers extends Command
                 : count($emails) . ' listed addresses';
         }
 
-        if ((bool) $this->option('trashed')) {
-            $parts[] = 'already soft-deleted';
-        }
-
         if ((bool) $this->option('unsubscribed')) {
             $parts[] = 'unsubscribed';
         }
@@ -349,14 +315,11 @@ class DeleteMailgunReceivers extends Command
     // ── Deletion ─────────────────────────────────────────────────────────────
 
     /**
-     * Delete in id-ordered chunks.
+     * Hand the set to the purger and draw a progress bar over it.
      *
-     * Each pass re-runs the same query and the deleted rows are gone, so the set
-     * shrinks until empty. Nothing larger than one chunk is held in memory.
-     *
-     * Opt-outs are suppressed BEFORE the delete in the same pass: a crash between
-     * the two must leave an extra suppression, never an unmailable address that
-     * became mailable again.
+     * The deleting itself is deliberately NOT here: the admin's Delete button
+     * removes receivers too, and one rule about what a delete destroys and what
+     * it preserves must live in one place. {@see CampaignReceiverPurger}.
      *
      * @param  list<string>  $emails
      * @return array{0: int, 1: int}  deleted rows, suppressions written
@@ -366,78 +329,24 @@ class DeleteMailgunReceivers extends Command
         $progress = $this->output->createProgressBar($total);
         $progress->start();
 
-        $deleted    = 0;
-        $suppressed = 0;
-
-        while (true) {
-            $rows = $this->query($emails, $since)
-                ->orderBy('id')
-                ->limit(self::CHUNK)
-                ->get(['id', 'email', 'unsubscribed_at']);
-
-            if ($rows->isEmpty()) {
-                break;
-            }
-
-            $suppressed += $this->preserveOptOuts($rows);
-
-            $removed = $this->model()::withTrashed()->whereKey($rows->pluck('id'))->forceDelete();
-
-            // A pass that matches rows but removes none would spin forever.
-            if ($removed === 0) {
-                $progress->finish();
-                $this->newLine();
-                $this->error('Delete affected no rows; stopping to avoid an endless loop.');
-
-                return [$deleted, $suppressed];
-            }
-
-            $deleted += $removed;
-            $progress->advance($removed);
-        }
+        $result = (new CampaignReceiverPurger($this->model()))->purge(
+            fn (): Builder => $this->query($emails, $since),
+            $this->keepsOptOuts(),
+            static function (int $removed) use ($progress): void {
+                $progress->advance($removed);
+            },
+        );
 
         $progress->finish();
 
-        return [$deleted, $suppressed];
-    }
-
-    /**
-     * Carry the opt-outs in this chunk over to `mailgun_suppressions`.
-     *
-     * insertOrIgnore, not upsert: an address already suppressed keeps the reason
-     * it has. A recorded bounce or complaint is a stronger fact about
-     * deliverability than "the row was deleted", and overwriting it would hide
-     * why the address went unmailable in the first place.
-     *
-     * Returns the number of suppression rows actually written.
-     *
-     * @param  Collection<int, CampaignReceiver>  $rows
-     */
-    private function preserveOptOuts(Collection $rows): int
-    {
-        if (! $this->keepsOptOuts()) {
-            return 0;
+        // The purger stops rather than spinning when a pass matches rows and
+        // removes none. Say so: the numbers below are then a partial run.
+        if ($result['halted']) {
+            $this->newLine();
+            $this->error('Delete affected no rows; stopping to avoid an endless loop.');
         }
 
-        $now = Carbon::now();
-
-        $records = $rows
-            ->filter(static fn (CampaignReceiver $receiver): bool => $receiver->unsubscribed_at !== null)
-            ->map(static fn (CampaignReceiver $receiver): array => [
-                'email'      => $receiver->email,
-                'reason'     => MailgunSuppression::REASON_UNSUBSCRIBE,
-                'detail'     => 'Receiver row permanently deleted on ' . $now->toDateString(),
-                'created_at' => $now,
-                'updated_at' => $now,
-            ])
-            ->values()
-            ->all();
-
-        if ($records === []) {
-            return 0;
-        }
-
-        return MailgunSuppression::query()->insertOrIgnore($records);
+        return [$result['deleted'], $result['suppressed']];
     }
 
     /**

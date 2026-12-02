@@ -12,7 +12,6 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Str;
 
 /**
@@ -29,12 +28,23 @@ use Illuminate\Support\Str;
  *
  * A subclass names its own tables through the three statics at the bottom.
  * Nothing else about a list is configurable, on purpose.
+ *
+ * NO SOFT DELETE. These rows used to carry `deleted_at`, and the cost was
+ * invisible and total: a soft-deleted row still holds the unique index on
+ * `email`, so {@see \App\Services\MailgunReceiverImportService} — which has to
+ * see those rows or its INSERT would throw — counted every one of them as a
+ * DUPLICATE, while the listing and the COUNT both hid it. Clearing a list in
+ * the panel and re-uploading the same spreadsheet then reported
+ * "Receivers 0 / Imported 0 / Duplicates 52", with nothing in the admin able to
+ * explain or undo it. Deleting a receiver means deleting it; the opt-out is
+ * what survives, carried to `mailgun_suppressions` by
+ * {@see \App\Services\CampaignReceiverPurger}, which every delete path goes
+ * through.
  */
 abstract class CampaignReceiver extends Model implements TokenAddressable
 {
     use HasReceiverTags;
     use HasUnsubscribeToken;
-    use SoftDeletes;
 
     public const string SOURCE_IMPORT = 'import';
     public const string SOURCE_MANUAL = 'manual';

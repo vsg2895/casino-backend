@@ -13,13 +13,14 @@ use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 /**
- * `mailgun:delete-receivers` — the permanent delete.
+ * `mailgun:delete-receivers` — the bulk delete.
  *
  * Three things are worth a test here, in this order of importance:
  *
- *   1. It really is a hard delete, and it really does include rows the admin had
- *      only soft-deleted. A "permanent delete" that leaves `deleted_at` rows
- *      behind leaves exactly the rows the operator believes they just removed.
+ *   1. It really is a hard delete. The lists no longer soft-delete at all — a
+ *      `deleted_at` row held the unique index on `email` and was counted as a
+ *      duplicate by the importer while the panel hid it — so there is no
+ *      recycle bin left to sweep and no `--trashed` option.
  *   2. An opt-out survives the row. `unsubscribed_at` lives on the receiver, so
  *      deleting the row would destroy the record of that person's decision —
  *      and with the unique index on `email` no longer occupied, a re-import
@@ -77,29 +78,17 @@ class DeleteMailgunReceiversCommandTest extends TestCase
         return (int) DB::table('mailgun_receivers')->count();
     }
 
-    // ── It is a hard delete, trashed rows included ───────────────────────────
+    // ── It is a hard delete ──────────────────────────────────────────────────
 
-    public function test_it_removes_every_row_including_soft_deleted_ones(): void
+    public function test_it_removes_every_row_from_the_table(): void
     {
-        $this->receiver('live@example.com');
-        $this->receiver('trashed@example.com', ['deleted_at' => '2026-10-01 09:00:00']);
+        $this->receiver('one@example.com');
+        $this->receiver('two@example.com');
 
         $this->artisan('mailgun:delete-receivers', ['--force' => true])->assertExitCode(0);
 
-        // Not "soft-deleted": gone from the table entirely.
+        // Gone from the table entirely, so both addresses are importable again.
         $this->assertSame(0, $this->receiverCount());
-    }
-
-    public function test_trashed_only_leaves_live_receivers_alone(): void
-    {
-        $live    = $this->receiver('live@example.com');
-        $trashed = $this->receiver('trashed@example.com', ['deleted_at' => '2026-10-01 09:00:00']);
-
-        $this->artisan('mailgun:delete-receivers', ['--trashed' => true, '--force' => true])
-            ->assertExitCode(0);
-
-        $this->assertDatabaseHas('mailgun_receivers', ['id' => $live->id]);
-        $this->assertDatabaseMissing('mailgun_receivers', ['id' => $trashed->id]);
     }
 
     // ── Opt-outs outlive the row ─────────────────────────────────────────────

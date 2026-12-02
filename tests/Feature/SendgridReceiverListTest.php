@@ -103,7 +103,10 @@ class SendgridReceiverListTest extends TestCase
 
         $this->deleteJson("/api/v1/admin/sendgrid-receivers/{$id}")->assertNoContent();
 
-        $this->assertSoftDeleted('sendgrid_receivers', ['id' => $id]);
+        // Permanent: the two lists are separate tables, and deleting from one
+        // removes the row rather than parking it where the importer would
+        // still find it.
+        $this->assertDatabaseMissing('sendgrid_receivers', ['id' => $id]);
         $this->assertSame(1, MailgunReceiver::count());
     }
 

@@ -11,6 +11,7 @@ use App\Http\Requests\Admin\ResetMailgunReceiverSendsRequest;
 use App\Http\Resources\MailgunReceiverResource;
 use App\Models\CampaignReceiver;
 use App\Models\CampaignReceiverImport;
+use App\Services\CampaignReceiverPurger;
 use App\Services\MailgunReceiverSendStateResetter;
 use App\Support\DayWindow;
 use App\Support\Mail\ReceiverSource;
@@ -75,9 +76,9 @@ abstract class ReceiverListController extends Controller
     }
 
     /**
-     * Bulk delete.
+     * Bulk delete — PERMANENT, like every other delete on these lists.
      *
-     * One statement rather than a loop of model saves: the admin can select
+     * Chunked statements rather than a loop of model saves: the admin can select
      * thousands of rows, and N queries would time out the request.
      *
      * Activate/deactivate used to live here and no longer do. Every receiver is
@@ -90,10 +91,14 @@ abstract class ReceiverListController extends Controller
     {
         $validated = $request->validated();
         $model = $this->receiverModel();
+        /** @var list<int> $ids */
+        $ids = $validated['ids'];
 
-        $affected = $model::whereIn('id', $validated['ids'])->delete();
+        $result = (new CampaignReceiverPurger($model))->purge(
+            static fn (): Builder => $model::query()->whereIn('id', $ids),
+        );
 
-        return response()->json(['affected' => $affected]);
+        return response()->json(['affected' => $result['deleted']]);
     }
 
     /**
@@ -210,13 +215,32 @@ abstract class ReceiverListController extends Controller
     }
 
     /**
-     * Soft delete. The row keeps its place in the unique index, so re-importing
-     * the same address later is reported as a duplicate rather than silently
-     * resurrecting someone who was removed on purpose.
+     * Permanent delete — the row is gone from the table.
+     *
+     * This used to be a soft delete, on the argument that keeping the row kept
+     * its place in the unique index on `email`, so a later re-import was
+     * reported as a duplicate rather than quietly resurrecting someone who was
+     * removed on purpose. The argument was wrong about which of those an
+     * operator sees. The importer must read soft-deleted rows — they still hold
+     * the index — so it counted every one of them as a duplicate, while the
+     * listing and the COUNT hid them: clearing a list in this panel and
+     * re-uploading the same file reported "Receivers 0 / Imported 0 /
+     * Duplicates 52", and nothing in the admin could undo it.
+     *
+     * What actually needed protecting was the opt-out, not the row, and
+     * {@see CampaignReceiverPurger} carries that to `mailgun_suppressions`
+     * before deleting — so an unsubscribed address stays unmailable through any
+     * future import, while an ordinary address becomes importable again, which
+     * is what "delete" has to mean on a screen with an Import button next to it.
      */
     protected function destroyReceiver(CampaignReceiver $receiver): JsonResponse
     {
-        $receiver->delete();
+        $model = $this->receiverModel();
+        $id = (int) $receiver->getKey();
+
+        (new CampaignReceiverPurger($model))->purge(
+            static fn (): Builder => $model::query()->whereKey($id),
+        );
 
         return response()->json(null, Response::HTTP_NO_CONTENT);
     }

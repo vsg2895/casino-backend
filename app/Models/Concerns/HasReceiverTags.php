@@ -23,20 +23,23 @@ use Illuminate\Support\Facades\DB;
 trait HasReceiverTags
 {
     /**
-     * Tag links go when the address really goes.
+     * Tag links go when the address goes.
      *
      * Eloquent boots a trait by calling boot{TraitName}, which is why this
      * lives here and not on CampaignReceiver — a boot method named after a
      * parent CLASS is never called, and the cleanup would have silently never
      * run.
      *
-     * Which event depends on the list. The receiver lists soft-delete, and a
-     * soft-deleted row is still there: restoring it must restore it whole, so
-     * only a FORCE delete drops the links. Warmup does not soft-delete, so
-     * `deleted` is final there.
+     * `deleted` is final on all three lists now: none of them soft-deletes. The
+     * trait used to branch on SoftDeletes and bind `forceDeleted` instead, and
+     * the branch is kept — as the `class_uses_recursive` check below — only so
+     * that a list which ever gains the trait back cannot lose its tags on a
+     * recoverable delete.
      *
      * A polymorphic link cannot carry a foreign key — it points at three
-     * tables — so this is the cascade.
+     * tables — so this is the cascade. It is also PER ROW, because that is what
+     * a model event is: a bulk delete fires none of these, and goes through
+     * {@see deleteReceiverTagLinksFor()} instead.
      */
     protected static function bootHasReceiverTags(): void
     {
@@ -153,12 +156,10 @@ trait HasReceiverTags
     }
 
     /**
-     * Drop this address's links when it is hard-deleted.
+     * Drop this address's links when it is deleted.
      *
      * A polymorphic link cannot carry a foreign key, so there is no ON DELETE
-     * CASCADE to rely on. Call from the model's own `deleted` hook. Soft
-     * deletes deliberately keep their tags: the row is still there, and
-     * restoring it should restore it whole.
+     * CASCADE to rely on. Called from the model's own `deleted` hook.
      */
     public function deleteReceiverTagLinks(): void
     {
@@ -166,5 +167,39 @@ trait HasReceiverTags
             ->where('taggable_type', $this->getMorphClass())
             ->where('taggable_id', $this->getKey())
             ->delete();
+    }
+
+    /**
+     * The same cascade for a whole chunk of ids.
+     *
+     * A query-builder delete writes no models, so it fires no `deleted` event
+     * and the hook above never runs — which is exactly how a bulk delete from
+     * the admin, or a purge of a 100k list, would leave every one of its tag
+     * links behind. {@see \App\Services\CampaignReceiverPurger} calls this
+     * after each chunk of rows is gone.
+     *
+     * @param  list<int>  $ids  primary keys of THIS list
+     * @return int  links removed
+     */
+    public static function deleteReceiverTagLinksFor(array $ids): int
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+
+        if ($ids === []) {
+            return 0;
+        }
+
+        $removed = 0;
+
+        // Chunked for the same reason tagMany() is: an id list in the thousands
+        // is past the point where one statement is kind to the packet limit.
+        foreach (array_chunk($ids, 1000) as $chunk) {
+            $removed += DB::table('receiver_taggables')
+                ->where('taggable_type', (new static())->getMorphClass())
+                ->whereIn('taggable_id', $chunk)
+                ->delete();
+        }
+
+        return $removed;
     }
 }
