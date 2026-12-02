@@ -38,6 +38,39 @@ class ImportWarmupEmailsRequest extends FormRequest
                     }
                 },
             ],
+
+            /*
+             * TAGS APPLIED TO EVERY ADDRESS IN THE FILE.
+             *
+             * A file IS a batch in practice — one seeding run, one supplier,
+             * one week's additions — which is exactly what makes a tag on it
+             * meaningful when a schedule later picks who to warm.
+             *
+             * This import is synchronous, so unlike the Custom Receivers one
+             * the choice is used in the same request and never stored.
+             *
+             * Optional, and an empty selection tags nothing — every import
+             * that happened before this field existed stays exactly as it
+             * was.
+             */
+            'tag_ids'   => ['sometimes', 'nullable', 'array', 'max:20'],
+            'tag_ids.*' => ['integer', 'exists:receiver_tags,id'],
         ];
+    }
+
+    /**
+     * The tag ids this upload applies, as integers.
+     *
+     * @return list<int>
+     */
+    public function tagIds(): array
+    {
+        $ids = $this->input('tag_ids');
+
+        if (! is_array($ids)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $ids))));
     }
 }

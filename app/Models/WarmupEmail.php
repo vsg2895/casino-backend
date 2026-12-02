@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Models\Concerns\HasReceiverTags;
 use App\Models\Concerns\HasUnsubscribeToken;
 use App\Models\Contracts\TokenAddressable;
 use Illuminate\Database\Eloquent\Builder;
@@ -36,9 +37,23 @@ use Illuminate\Support\Carbon;
  */
 class WarmupEmail extends Model implements TokenAddressable
 {
+    use HasReceiverTags;
     use HasUnsubscribeToken;
 
     protected $fillable = ['email'];
+
+    /**
+     * What a tag link stores for this list.
+     *
+     * Short stable key rather than the class name — see
+     * {@see \App\Models\ReceiverTag::TAGGABLES}. This model is in no other
+     * polymorphic relation.
+     */
+    public function getMorphClass(): string
+    {
+        return 'warmup_email';
+    }
+
 
     protected function casts(): array
     {

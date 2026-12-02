@@ -8,6 +8,7 @@ use App\Support\Mail\CustomEmailContent;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 /**
  * An admin-defined scheduled promotion campaign: a site's promotion email, sent
@@ -118,8 +119,33 @@ class EmailSchedule extends Model
     public const string FREQ_WEEKLY = 'weekly';
     public const string FREQ_MONTHLY = 'monthly';
 
+    /**
+     * Run at one exact date and time, then never again.
+     *
+     * The date lives in `run_once_at`; `time` is still written from it so the
+     * dispatcher's pre-filter keeps working untouched. Exactly-once is
+     * `last_run_at`, which the dispatcher already claims atomically — see
+     * {@see isDue()}.
+     */
+    public const string FREQ_ONCE = 'once';
+
     /** @var list<string> */
-    public const array FREQUENCIES = [self::FREQ_DAILY, self::FREQ_WEEKLY, self::FREQ_MONTHLY];
+    public const array FREQUENCIES = [self::FREQ_DAILY, self::FREQ_WEEKLY, self::FREQ_MONTHLY, self::FREQ_ONCE];
+
+    /**
+     * How late a one-off may still fire, in minutes.
+     *
+     * A LITERAL, with a reason. Every other cadence matches the current minute
+     * exactly, and a missed minute costs nothing — daily comes round again
+     * tomorrow. A one-off has no tomorrow: a cron tick lost to a deploy, a
+     * restart or a slow queue would mean the campaign simply never sent, with
+     * nothing in the admin to say why.
+     *
+     * Fifteen minutes is long enough to cover those, and short enough that a
+     * campaign scheduled for 09:00 can never go out at lunchtime. Anything
+     * later is the admin's "Run now" to decide on, deliberately.
+     */
+    public const int ONCE_CATCH_UP_MINUTES = 15;
 
     // Delivery transport.
     public const string PROVIDER_SMTP = 'smtp';         // .env SMTP (default)
@@ -167,6 +193,7 @@ class EmailSchedule extends Model
         'time',
         'day_of_week',
         'day_of_month',
+        'run_once_at',
         'provider',
         'sendgrid_key_id',
         'mailgun_key_id',
@@ -181,6 +208,7 @@ class EmailSchedule extends Model
             'include_unsubscribed' => 'boolean',
             'day_of_week'     => 'integer',
             'day_of_month'    => 'integer',
+            'run_once_at'     => 'datetime',
             'sendgrid_key_id' => 'integer',
             'mailgun_key_id'  => 'integer',
             'active'          => 'boolean',
@@ -439,6 +467,45 @@ class EmailSchedule extends Model
         };
     }
 
+    /**
+     * The tags this schedule narrows its list to — NONE means the whole list.
+     *
+     * That default is the compatibility guarantee of the whole feature: every
+     * schedule written before tags existed has an empty pivot and therefore
+     * mails exactly who it mailed yesterday. Nothing was backfilled and
+     * nothing needs to be.
+     */
+    public function tags(): BelongsToMany
+    {
+        return $this->belongsToMany(ReceiverTag::class, 'email_schedule_receiver_tag')->withTimestamps();
+    }
+
+    /**
+     * The tag ids to filter this run by.
+     *
+     * EMPTY FOR NEWSLETTERS, always, whatever the pivot holds. The site's own
+     * subscribers are not a taggable list — only the three global lists are —
+     * so a schedule switched from a receiver list to newsletters must not
+     * quietly keep filtering by a tag that cannot match anything. Validation
+     * refuses the pair on the way in; this is the backstop for a row that
+     * already exists.
+     *
+     * @return list<int>
+     */
+    public function tagIds(): array
+    {
+        if ($this->audienceModel() === null) {
+            return [];
+        }
+
+        // Reuses an eager load when the caller made one and queries once when
+        // it did not — rather than tripping the lazy-loading warning this
+        // application logs outside production.
+        $tags = $this->relationLoaded('tags') ? $this->tags : $this->tags()->get();
+
+        return $tags->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
+    }
+
     /** How many addresses one run takes; 0 when no count is set. */
     public function runLimit(): int
     {
@@ -514,6 +581,15 @@ class EmailSchedule extends Model
             return false;
         }
 
+        /*
+         * The one-off is answered BEFORE the minute check, because it is the
+         * one cadence that is not a time-of-day. Everything below this line is
+         * exactly as it was.
+         */
+        if ($this->frequency === self::FREQ_ONCE) {
+            return $this->onceIsDue($now);
+        }
+
         if ($now->format('H:i') !== $this->normalizedTime()) {
             return false;
         }
@@ -525,6 +601,50 @@ class EmailSchedule extends Model
             self::FREQ_MONTHLY => $now->day === min((int) $this->day_of_month, $now->daysInMonth),
             default            => false,
         };
+    }
+
+    /**
+     * Whether a one-off schedule is due, which is a different question from
+     * "is it this minute".
+     *
+     * THREE CONDITIONS, and the first is what makes it a one-off:
+     *
+     *  - it has NEVER RUN. `last_run_at` is written by the dispatcher's atomic
+     *    claim before anything is fanned out, so a campaign that has sent — or
+     *    is sending — can never be picked up again. No "sent" flag to keep in
+     *    sync, and no second race to reason about.
+     *  - the moment has arrived.
+     *  - it arrived no more than {@see ONCE_CATCH_UP_MINUTES} ago, so a run
+     *    lost to a restart still goes out while a forgotten one does not
+     *    surprise anybody days later.
+     *
+     * A row with `frequency = once` and no date never fires. That is a
+     * schedule an admin half-filled, and refusing it is better than guessing
+     * a date for a campaign.
+     */
+    private function onceIsDue(CarbonInterface $now): bool
+    {
+        if ($this->last_run_at !== null || $this->run_once_at === null) {
+            return false;
+        }
+
+        return $now->greaterThanOrEqualTo($this->run_once_at)
+            && $now->lessThan($this->run_once_at->copy()->addMinutes(self::ONCE_CATCH_UP_MINUTES));
+    }
+
+    /** Whether this schedule runs at one fixed moment rather than on a cadence. */
+    public function runsOnce(): bool
+    {
+        return $this->frequency === self::FREQ_ONCE;
+    }
+
+    /**
+     * Whether a one-off has already had its run. False for every recurring
+     * schedule, which never "completes".
+     */
+    public function onceCompleted(): bool
+    {
+        return $this->runsOnce() && $this->last_run_at !== null;
     }
 
     /** True if this schedule already fired during $now's minute (idempotency guard). */

@@ -35,6 +35,12 @@ use Illuminate\Support\Collection;
  *                       and anyone it already mailed today (its one-per-day claim)
  *   warmup              the warmup list
  *
+ * A list audience may additionally be narrowed to chosen TAGS
+ * ({@see \App\Models\ReceiverTag}). No tags selected is the whole list, which
+ * is what every schedule written before tags existed has and keeps. Tags are
+ * not offered for `newsletters`: a site's own subscribers are not a global
+ * list and carry none.
+ *
  * and, for EVERY audience, minus:
  *
  *  - anyone who OPTED OUT OF THIS SITE, through any template and on any list.
@@ -73,7 +79,7 @@ class ScheduleRecipientService
 
         $query = $model === null
             ? $this->newsletters($schedule, $now)
-            : $this->list($model);
+            : $this->list($model, $schedule->tagIds());
 
         $table = $query->getModel()->getTable();
         $siteId = (int) $schedule->site_id;
@@ -230,8 +236,9 @@ class ScheduleRecipientService
      * today — so a schedule cannot reach someone the list itself would not.
      *
      * @param  class-string<Model>  $model
+     * @param  list<int>  $tagIds  empty = the whole list, as before tags existed
      */
-    private function list(string $model): Builder
+    private function list(string $model, array $tagIds): Builder
     {
         // Every global list is sendable-scoped: warmup gained its own opt-out
         // in 2026-12 and honours it here exactly as the receiver lists do.
@@ -244,6 +251,22 @@ class ScheduleRecipientService
         if (is_subclass_of($model, CampaignReceiver::class)) {
             $query->notSuppressed()->notClaimedToday();
         }
+
+        /*
+         * TAGS, and they can only ever SUBTRACT.
+         *
+         * Applied after the list's own rules and before everything in
+         * query() — the opt-out, the cooldown and the cap — so a tagged
+         * campaign is the ordinary campaign with a smaller starting set.
+         * Narrowing before the cap is what the rest of this class already
+         * does and is why `limit` still means "this many addresses that may
+         * actually be mailed" rather than "this many candidates, some of
+         * which get dropped".
+         *
+         * An empty selection adds no clause at all: the same query, the same
+         * plan and the same audience the schedule had before tags existed.
+         */
+        $query->taggedWithAny($tagIds);
 
         return $query;
     }

@@ -34,6 +34,13 @@ class MailgunReceiverResource extends JsonResource
             'unsubscribed_at'     => $this->unsubscribed_at,
             'last_sent_at'        => $this->last_sent_at,
             'sent_count'          => (int) $this->sent_count,
+
+            /*
+             * The tags on this address. Present only when the caller eager-
+             * loaded them, so a listing that does not ask pays nothing — and
+             * an address with none is the ordinary case, not an error.
+             */
+            'tags'                => ReceiverTagResource::collection($this->whenLoaded('tags')),
             'last_error'          => $this->last_error,
             'created_at'          => $this->created_at,
             'updated_at'          => $this->updated_at,

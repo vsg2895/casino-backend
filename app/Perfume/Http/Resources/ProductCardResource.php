@@ -15,6 +15,9 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * line, from the largest non-sample volume; `price` the lowest priced
  * full-size variant, null when no variant has a price yet.
  *
+ * A product with NO full-size variant falls back to the variants it does
+ * have — see `$pool` below.
+ *
  * @mixin Product
  */
 class ProductCardResource extends JsonResource
@@ -24,9 +27,27 @@ class ProductCardResource extends JsonResource
     {
         /** @var \Illuminate\Support\Collection<int, ProductVariant> $full */
         $full = $this->variants->where('is_sample', false);
-        $priced = $full->whereNotNull('price')->sortBy('price')->first();
+
+        /*
+         * What this card prices, stocks and adds to the basket.
+         *
+         * Full-size variants when the product has any — "a 2 ml sample's
+         * price never wins" is a rule about CHOOSING between a bottle and a
+         * tester, and it is unchanged here.
+         *
+         * Where there is no bottle there is no choice, and reading that as
+         * "nothing to show" was a bug: the card printed "Price on request"
+         * and disabled its "Add to cart" (null `default_variant_id`) for a
+         * product whose own page printed a price off the same variant,
+         * because ProductBuy falls back to `variants[0]` and this did not.
+         * A whole catalog flagged "Sample" by hand in the admin was
+         * unbuyable from every grid on the storefront.
+         */
+        $pool = $full->isNotEmpty() ? $full : $this->variants;
+
+        $priced = $pool->whereNotNull('price')->sortBy('price')->first();
         // The volume on the card: the cheapest priced one, else the first in admin order.
-        $shown = $priced ?? $full->first();
+        $shown = $priced ?? $pool->first();
         $image = $this->images->first();
 
         return [
@@ -48,7 +69,7 @@ class ProductCardResource extends JsonResource
             'default_variant_label' => $shown?->label,
             'price'         => $priced?->price,
             'old_price'     => $priced?->old_price,
-            'in_stock'      => $full->sum('stock') > 0,   // a full bottle, not only the sample
+            'in_stock'      => $pool->sum('stock') > 0,   // a full bottle, unless the product sells none
             'has_sample'    => $this->variants->contains('is_sample', true),
             'is_new'        => (bool) $this->is_new,
             'is_on_sale'    => (bool) $this->is_on_sale,

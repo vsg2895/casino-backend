@@ -61,6 +61,9 @@ class WarmupEmailController extends Controller
         );
 
         $query = $this->filtered($request)
+            // Shown in the listing; eager-loaded so a page is one extra query
+            // rather than one per row.
+            ->with('tags')
             ->latest()
             // Tiebreaker: an import writes hundreds of rows with an identical
             // created_at, and MySQL gives no stable order among ties — without
@@ -159,6 +162,9 @@ class WarmupEmailController extends Controller
             $summary = $importer->import(
                 $file->getRealPath(),
                 strtolower($file->getClientOriginalExtension()),
+                // Tags chosen on the upload form. Empty means none, which is
+                // every import that ran before the field existed.
+                $request->tagIds(),
             );
         } catch (Throwable $e) {
             Log::error('Warmup import failed', [

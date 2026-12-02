@@ -28,6 +28,12 @@ class WarmupEmailResource extends JsonResource
             // selection path has excluded it since.
             'unsubscribed_at' => $this->unsubscribed_at,
 
+            /*
+             * The tags on this address. Present only when the caller eager-
+             * loaded them; an address with none is the ordinary case.
+             */
+            'tags' => ReceiverTagResource::collection($this->whenLoaded('tags')),
+
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

@@ -47,6 +47,27 @@ class EmailScheduleResource extends JsonResource
             'time'          => substr((string) $this->time, 0, 5),
             'day_of_week'   => $this->day_of_week,
             'day_of_month'  => $this->day_of_month,
+
+            /*
+             * The one-off's moment, and whether it has had it.
+             *
+             * `once_completed` is derived rather than stored: a one-off is
+             * finished exactly when `last_run_at` is set, and a second column
+             * saying the same thing is a second column that can disagree.
+             * The listing needs it because an `active` one-off that has
+             * already sent will never send again, and showing it as simply
+             * "Active" would be a lie.
+             */
+            'run_once_at'   => $this->run_once_at?->toIso8601String(),
+            'once_completed' => $this->onceCompleted(),
+
+            /*
+             * The tags this schedule narrows its list to. EMPTY MEANS THE
+             * WHOLE LIST — never "nobody" — which is what every schedule
+             * written before tags existed carries.
+             */
+            'tags'          => ReceiverTagResource::collection($this->whenLoaded('tags')),
+
             'provider'        => $this->provider,
             'sendgrid_key_id' => $this->sendgrid_key_id,
             'sendgrid_key'    => new SendgridKeyResource($this->whenLoaded('sendgridKey')),

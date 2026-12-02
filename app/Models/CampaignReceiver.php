@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Models\Concerns\HasReceiverTags;
 use App\Models\Concerns\HasUnsubscribeToken;
 use App\Models\Contracts\TokenAddressable;
 use App\Support\Mail\ReceiverSource;
@@ -31,6 +32,7 @@ use Illuminate\Support\Str;
  */
 abstract class CampaignReceiver extends Model implements TokenAddressable
 {
+    use HasReceiverTags;
     use HasUnsubscribeToken;
     use SoftDeletes;
 

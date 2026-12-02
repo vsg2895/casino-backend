@@ -28,6 +28,8 @@ abstract class CampaignReceiverImport extends Model
         'user_id', 'filename', 'path', 'status',
         // The source label every row in this file is stamped with.
         'source_label',
+        // The tags every address in this file is given. See tagIds().
+        'tag_ids',
         'total', 'imported', 'duplicates', 'suppressed', 'rejected',
         'rejected_rows', 'error', 'finished_at',
     ];
@@ -38,12 +40,33 @@ abstract class CampaignReceiverImport extends Model
             'finished_at'  => 'datetime',
             // Whose list the uploaded file is — stamped on every row it creates.
             'source_label' => ReceiverSource::class,
+            'tag_ids'      => 'array',
             'total'       => 'integer',
             'imported'    => 'integer',
             'duplicates'  => 'integer',
             'suppressed'  => 'integer',
             'rejected'    => 'integer',
         ];
+    }
+
+    /**
+     * The tags this import applies to every address in its file.
+     *
+     * NULL and [] both mean "no tags", which is the state of every import
+     * that ran before the column existed — and of every import whose operator
+     * did not pick one.
+     *
+     * @return list<int>
+     */
+    public function tagIds(): array
+    {
+        $ids = $this->tag_ids;
+
+        if (! is_array($ids)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $ids))));
     }
 
     /**

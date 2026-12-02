@@ -29,7 +29,38 @@ class ImportMailgunReceiversRequest extends FormRequest
              * that predates the field.
              */
             'source_label' => ['sometimes', 'required', Rule::enum(ReceiverSource::class)],
+
+            /*
+             * TAGS APPLIED TO EVERY ADDRESS IN THE FILE.
+             *
+             * Chosen at upload beside the source, and for the same reason:
+             * the upload and the processing are two requests, so the choice
+             * has to be recorded now. A file IS a batch in practice, which is
+             * exactly what makes a tag on it meaningful at send time.
+             *
+             * Optional, and an empty selection tags nothing — every import
+             * that happened before this field existed stays exactly as it
+             * was.
+             */
+            'tag_ids'   => ['sometimes', 'nullable', 'array', 'max:20'],
+            'tag_ids.*' => ['integer', 'exists:receiver_tags,id'],
         ];
+    }
+
+    /**
+     * The tag ids this upload applies, as integers.
+     *
+     * @return list<int>
+     */
+    public function tagIds(): array
+    {
+        $ids = $this->input('tag_ids');
+
+        if (! is_array($ids)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $ids))));
     }
 
     /** @return array<string, string> */

@@ -39,13 +39,26 @@ class WarmupImportService
      *         already on the list — from the admin's point of view they are the
      *         same outcome: nothing was added.
      */
-    public function import(string $path, string $extension): array
+    /**
+     * @param  list<int>  $tagIds  applied to every address in the file,
+     *                             including ones already on the list; empty
+     *                             tags nothing and costs no extra query
+     */
+    public function import(string $path, string $extension, array $tagIds = []): array
     {
         $scan = new SpreadsheetScan();
         $imported = 0;
 
         foreach ($this->reader->batches($path, $extension, self::BATCH_SIZE, $scan) as $batch) {
             $imported += $this->writeBatch($batch);
+
+            /*
+             * Tagged AFTER the write and by EMAIL, not by the ids the insert
+             * produced — because insertOrIgnore returns a count and nothing
+             * else, and because the addresses that were already on the list
+             * are exactly the ones a re-upload is usually meant to label.
+             */
+            $this->tagBatch($batch, $tagIds);
         }
 
         return [
@@ -86,5 +99,25 @@ class WarmupImportService
         );
 
         return DB::table((new WarmupEmail())->getTable())->insertOrIgnore($rows);
+    }
+
+    /**
+     * Attach the import's tags to every address of this batch that is on the
+     * list — the ones just written and the ones already there.
+     *
+     * @param  list<string>  $batch
+     * @param  list<int>  $tagIds
+     */
+    private function tagBatch(array $batch, array $tagIds): void
+    {
+        if ($tagIds === [] || $batch === []) {
+            return;
+        }
+
+        WarmupEmail::query()
+            ->whereIn('email', $batch)
+            ->pluck('id')
+            ->chunk(500)
+            ->each(static fn ($ids) => WarmupEmail::tagMany($ids->all(), $tagIds));
     }
 }

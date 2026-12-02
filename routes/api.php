@@ -23,6 +23,7 @@ use App\Http\Controllers\Api\Admin\ForumTaxonomyController;
 use App\Http\Controllers\Api\Admin\SiteForumController;
 use App\Http\Controllers\Api\Admin\MailgunKeyController;
 use App\Http\Controllers\Api\Admin\MailgunReceiverController;
+use App\Http\Controllers\Api\Admin\ReceiverTagController;
 use App\Http\Controllers\Api\Admin\SmtpCredentialController;
 use App\Http\Controllers\Api\Admin\NewsletterController as AdminNewsletterController;
 use App\Http\Controllers\Api\Admin\NewsletterPhoneController;
@@ -522,6 +523,18 @@ Route::prefix('v1')->group(function () {
         Route::post('mailgun-keys/{mailgun_key}/test', [MailgunKeyController::class, 'test']);
 
         // ── Mailgun receivers ────────────────────────────────────────────────
+        /*
+         * Tags for the three GLOBAL address lists — Custom Receivers (both)
+         * and Warmup. Not per site: those lists carry no site, which is the
+         * reason they needed a way to be segmented at all.
+         *
+         * No `count` endpoint and no pagination: the listing is read into
+         * pickers on three different screens, and a paged picker hides the
+         * option you are looking for. See ReceiverTagController.
+         */
+        Route::apiResource('receiver-tags', ReceiverTagController::class)
+            ->parameters(['receiver-tags' => 'receiver_tag']);
+
         // Literal segments declared BEFORE the apiResource, or {mailgun_receiver}
         // swallows "count", "import" and "bulk" as ids — the ordering rule the
         // existing resources in this file follow.

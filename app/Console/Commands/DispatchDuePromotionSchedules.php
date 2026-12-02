@@ -48,10 +48,40 @@ class DispatchDuePromotionSchedules extends Command
 
         EmailSchedule::query()
             ->where('active', true)
-            // Narrow in SQL on the (active, time) index instead of loading every
-            // active schedule and filtering in PHP. A prefix LIKE keeps both
-            // 'HH:MM' and 'HH:MM:SS' storage working and stays index-usable.
-            ->where('time', 'like', $now->format('H:i') . '%')
+            ->where(function (Builder $window) use ($now): void {
+                // Narrow in SQL on the (active, time) index instead of loading every
+                // active schedule and filtering in PHP. A prefix LIKE keeps both
+                // 'HH:MM' and 'HH:MM:SS' storage working and stays index-usable.
+                //
+                // UNCHANGED for every recurring schedule: this is the exact
+                // predicate that was here before, now as the first of two
+                // branches.
+                $window->where('time', 'like', $now->format('H:i') . '%')
+                    /*
+                     * The one-off's catch-up window, and the ONLY reason this
+                     * became an OR.
+                     *
+                     * A one-off must survive a cron tick lost to a deploy or a
+                     * restart — it has no tomorrow to fall back on — so it is
+                     * loaded for a few minutes after its moment rather than
+                     * only during it. isDue() makes the final decision; this
+                     * just has to put the row in front of it.
+                     *
+                     * The branch is pinned to frequency = 'once' and
+                     * last_run_at IS NULL, so it can never match a schedule
+                     * that existed before this column did: none of them has
+                     * that frequency.
+                     */
+                    ->orWhere(function (Builder $once) use ($now): void {
+                        $once->where('frequency', EmailSchedule::FREQ_ONCE)
+                            ->whereNull('last_run_at')
+                            ->whereNotNull('run_once_at')
+                            ->whereBetween('run_once_at', [
+                                $now->copy()->subMinutes(EmailSchedule::ONCE_CATCH_UP_MINUTES),
+                                $now,
+                            ]);
+                    });
+            })
             ->cursor()
             ->each(function (EmailSchedule $schedule) use ($now, $minute, &$dispatched): void {
                 if (! $schedule->isDue($now) || ! $this->claim($schedule, $minute)) {

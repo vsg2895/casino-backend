@@ -70,6 +70,29 @@ final class MailgunReceiverImportService
          * filed.
          */
         $sourceLabel = ($import->source_label ?? ReceiverSource::OurClients)->value;
+
+        /*
+         * THE TAGS THIS FILE APPLIES, and they apply to the whole file —
+         * including addresses already on the list.
+         *
+         * That is the one decision here worth stating out loud. A duplicate
+         * is not imported (nothing about the address changes, and the
+         * `duplicates` figure still counts it), but it IS tagged, because
+         * re-uploading a file to label a batch you already hold is the
+         * obvious thing an operator will do and the alternative — silently
+         * tagging only the new addresses — would build a half-complete
+         * audience that looks complete.
+         *
+         * SUPPRESSED ADDRESSES ARE NOT TAGGED. They were refused at the door;
+         * giving them a label would put them in an audience they can never be
+         * mailed from, which is exactly the kind of number that makes an
+         * operator think a campaign is broken.
+         *
+         * Empty for every import that predates the column, which then does
+         * not run a single extra query.
+         */
+        $tagIds = $import->tagIds();
+
         $scan = new SpreadsheetScan();
         $now = Carbon::now();
 
@@ -139,6 +162,13 @@ final class MailgunReceiverImportService
                 ];
             }
 
+            // Everything in this batch that is ON the list now: the rows just
+            // written and the ones that were already there. Not the suppressed.
+            $taggable = array_values(array_filter(
+                $emails,
+                static fn (string $email): bool => ! isset($blockedSet[$email]),
+            ));
+
             if ($insert !== []) {
                 // insertOrIgnore, not insert: two concurrent imports of
                 // overlapping files would otherwise collide on the unique index
@@ -152,6 +182,16 @@ final class MailgunReceiverImportService
                 $duplicates += max(0, $before - $written);
             }
 
+            // One id lookup per batch, and only when tags were chosen — so an
+            // untagged import issues exactly the queries it always did.
+            if ($tagIds !== [] && $taggable !== []) {
+                $model::withTrashed()
+                    ->whereIn('email', $taggable)
+                    ->pluck('id')
+                    ->chunk(500)
+                    ->each(static fn ($ids) => $model::tagMany($ids->all(), $tagIds));
+            }
+
             // Progress is written per batch so the admin's poll shows movement
             // on a long file rather than jumping from 0 to done.
             $import->forceFill([
@@ -163,7 +203,7 @@ final class MailgunReceiverImportService
                 'rejected'   => $scan->invalid,
             ])->save();
 
-            unset($batch, $emails, $existing, $blocked, $existingSet, $blockedSet, $insert);
+            unset($batch, $emails, $existing, $blocked, $existingSet, $blockedSet, $insert, $taggable);
         }
 
         $import->forceFill([

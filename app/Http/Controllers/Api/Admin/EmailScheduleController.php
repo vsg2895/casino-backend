@@ -28,6 +28,9 @@ use Throwable;
  */
 class EmailScheduleController extends Controller
 {
+    /** What every single-schedule response carries. */
+    private const array RELATIONS = ['site', 'sendgridKey', 'mailgunKey', 'tags'];
+
     /** Rows per page when the admin asks for none. */
     private const PER_PAGE = 50;
 
@@ -41,7 +44,7 @@ class EmailScheduleController extends Controller
 
         // No COUNT here: the screen's total comes from count() below.
         return EmailScheduleResource::collection(
-            EmailSchedule::with(['site', 'sendgridKey', 'mailgunKey'])->latest()->simplePaginate($perPage),
+            EmailSchedule::with(['site', 'sendgridKey', 'mailgunKey', 'tags'])->latest()->simplePaginate($perPage),
         );
     }
 
@@ -53,18 +56,95 @@ class EmailScheduleController extends Controller
 
     public function store(StoreEmailScheduleRequest $request): JsonResponse
     {
-        $schedule = EmailSchedule::create($request->validated());
+        $data = $request->validated();
+        unset($data['tag_ids']);
 
-        return (new EmailScheduleResource($schedule->load(['site', 'sendgridKey', 'mailgunKey'])))
+        $schedule = EmailSchedule::create($data);
+        $this->syncTags($schedule, $request);
+
+        return (new EmailScheduleResource($schedule->load(self::RELATIONS)))
             ->response()
             ->setStatusCode(Response::HTTP_CREATED);
     }
 
     public function update(UpdateEmailScheduleRequest $request, EmailSchedule $schedule): EmailScheduleResource
     {
-        $schedule->update($request->validated());
+        $data = $request->validated();
+        unset($data['tag_ids']);
 
-        return new EmailScheduleResource($schedule->load(['site', 'sendgridKey', 'mailgunKey']));
+        /*
+         * RESCHEDULING A ONE-OFF CLEARS ITS RUN.
+         *
+         * `last_run_at` is what makes a one-off fire exactly once, so a
+         * campaign that already went out would ignore a new date forever —
+         * the admin would move the date, save, and watch nothing happen with
+         * no explanation. Moving the date is an explicit "run it again at
+         * this moment", so the claim is released with it.
+         *
+         * Scoped to one-offs and to a date that actually CHANGED: a recurring
+         * schedule's last_run_at is never touched here, and neither is a
+         * one-off being edited for any other reason. Re-running is still
+         * guarded — the dispatcher's claim is atomic and the admin's Run now
+         * takes the same lock.
+         */
+        // Decided BEFORE the fill, while run_once_at still holds the stored
+        // value — afterwards the model carries the incoming one and the
+        // comparison would always say "unchanged".
+        $moved = ($data['frequency'] ?? null) === EmailSchedule::FREQ_ONCE
+            && $this->oneOffMoved($schedule, $data);
+
+        // fill(), not forceFill(): the validated payload goes through the
+        // model's own mass-assignment guard exactly as it did before. Only
+        // `last_run_at` — which is deliberately not fillable — is forced, and
+        // only in this one case.
+        $schedule->fill($data);
+
+        if ($moved) {
+            $schedule->forceFill(['last_run_at' => null]);
+        }
+
+        $schedule->save();
+        $this->syncTags($schedule, $request);
+
+        return new EmailScheduleResource($schedule->load(self::RELATIONS));
+    }
+
+    /**
+     * Replace the schedule's tag selection.
+     *
+     * Absent `tag_ids` leaves the selection alone; an empty array clears it.
+     * The two are different on purpose — a client that does not know about
+     * tags must not silently un-tag a campaign by saving the form.
+     */
+    private function syncTags(EmailSchedule $schedule, StoreEmailScheduleRequest $request): void
+    {
+        if (! $request->has('tag_ids')) {
+            return;
+        }
+
+        // Newsletters carry no tags; validation refuses the pair, and this
+        // keeps a switch of audience from leaving a selection behind.
+        $schedule->tags()->sync(
+            $schedule->audienceModel() === null ? [] : $request->filledTagIds()
+        );
+
+        $schedule->load('tags');
+    }
+
+    /** Whether an update moves a one-off campaign to a different minute. */
+    private function oneOffMoved(EmailSchedule $schedule, array $data): bool
+    {
+        $incoming = $data['run_once_at'] ?? null;
+
+        if ($incoming === null) {
+            return false;
+        }
+
+        $incoming = strtotime(is_string($incoming) ? $incoming : (string) $incoming);
+        $stored = $schedule->run_once_at?->getTimestamp();
+
+        return $incoming !== false
+            && ($stored === null || intdiv($incoming, 60) !== intdiv($stored, 60));
     }
 
     public function destroy(EmailSchedule $schedule): JsonResponse

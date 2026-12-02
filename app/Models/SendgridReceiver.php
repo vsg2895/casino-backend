@@ -20,6 +20,18 @@ class SendgridReceiver extends CampaignReceiver
 {
     use HasFactory;
 
+    /**
+     * What a tag link stores for this list.
+     *
+     * Overridden so `receiver_taggables.taggable_type` holds a short stable
+     * key instead of the class name — see ReceiverTag::TAGGABLES. This model
+     * is in no other polymorphic relation, so nothing else is affected.
+     */
+    public function getMorphClass(): string
+    {
+        return 'sendgrid_receiver';
+    }
+
     public static function receiverForeignKey(): string
     {
         return 'sendgrid_receiver_id';

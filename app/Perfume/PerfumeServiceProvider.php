@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Perfume;
 
+use App\Perfume\Console\Commands\FixSampleFlags;
 use App\Perfume\Http\Middleware\VerifyPerfumeKey;
 use App\Perfume\Models\Brand;
 use App\Perfume\Models\Category;
@@ -27,7 +28,7 @@ use Illuminate\Support\ServiceProvider;
  * Everything the perfume store adds to the application, registered from ONE
  * place so the casino platform's own bootstrap files stay untouched: the
  * route file and its prefix, the `verify.perfume` middleware alias, the
- * migrations folder and the cache observers.
+ * migrations folder, the console commands and the cache observers.
  *
  * Listed in bootstrap/providers.php — the only existing file this feature
  * edits on the backend.
@@ -37,6 +38,12 @@ class PerfumeServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadMigrationsFrom(database_path('migrations/perfume'));
+
+        // Laravel auto-discovers app/Console/Commands only; everything this
+        // feature owns lives under app/Perfume, so its commands are named here.
+        if ($this->app->runningInConsole()) {
+            $this->commands([FixSampleFlags::class]);
+        }
 
         Route::aliasMiddleware('verify.perfume', VerifyPerfumeKey::class);
 

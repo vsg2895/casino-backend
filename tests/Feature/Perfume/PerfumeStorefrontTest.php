@@ -116,6 +116,57 @@ class PerfumeStorefrontTest extends TestCase
         $this->getJson('/api/perfume/public/categories/men', self::HEADERS)->assertJsonPath('data.meta.total', 1);
     }
 
+    /**
+     * The whole shop was unbuyable from every grid once its 30 / 50 / 100 ml
+     * rows were added with the editor's "Add sample" button: no price, no
+     * volume, out of stock and a dead "Add to cart", while each product PAGE
+     * still printed its price. A card with nothing but samples now reads them.
+     */
+    public function test_a_product_with_only_sample_variants_is_still_priced_and_buyable_on_a_card(): void
+    {
+        [$men, $sauvage] = $this->catalog();
+
+        // What the admin did by hand: every volume flagged as a tester.
+        $sauvage->variants()->delete();
+        $hundred = $sauvage->variants()->create([
+            'volume_ml' => 100, 'label' => '100 ml', 'price' => 130.0, 'old_price' => 145.0, 'stock' => 4, 'is_sample' => true,
+        ]);
+        $sauvage->variants()->create([
+            'volume_ml' => 50, 'label' => '50 ml', 'price' => 95.0, 'stock' => 0, 'is_sample' => true,
+        ]);
+
+        $this->getJson("/api/perfume/public/categories/{$men->slug}", self::HEADERS)
+            ->assertJsonPath('data.products.0.slug', 'dior-sauvage')
+            ->assertJsonPath('data.products.0.price', 95.0)            // still the cheapest, as for bottles
+            ->assertJsonPath('data.products.0.meta', 'Eau de toilette · 50 ml')
+            ->assertJsonPath('data.products.0.in_stock', true)         // the 100 ml holds 4
+            ->assertJsonPath('data.products.0.default_variant_label', '50 ml');
+
+        // And the rule itself is untouched: one real bottle and the testers lose again.
+        $hundred->update(['is_sample' => false]);
+
+        $this->getJson("/api/perfume/public/categories/{$men->slug}", self::HEADERS)
+            ->assertJsonPath('data.products.0.price', 130.0)
+            ->assertJsonPath('data.products.0.meta', 'Eau de toilette · 100 ml');
+    }
+
+    public function test_fix_sample_flags_command_clears_bottles_and_leaves_testers_alone(): void
+    {
+        [, $sauvage] = $this->catalog();
+        $sauvage->variants()->create(['volume_ml' => 50, 'label' => '50 ml', 'price' => 95.0, 'stock' => 0, 'is_sample' => true]);
+
+        $this->artisan('perfume:fix-sample-flags', ['--force' => true, '--stock' => 3])->assertSuccessful();
+
+        $fifty = $sauvage->variants()->where('volume_ml', 50)->sole();
+        $this->assertFalse($fifty->is_sample);
+        $this->assertSame(3, $fifty->stock);
+
+        // The 2 ml tester is below the threshold and keeps its flag and its stock.
+        $tester = $sauvage->variants()->where('volume_ml', 2)->sole();
+        $this->assertTrue($tester->is_sample);
+        $this->assertSame(5, $tester->stock);
+    }
+
     public function test_sitemap_lists_only_visible_slugs(): void
     {
         [, $sauvage] = $this->catalog();

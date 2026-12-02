@@ -62,7 +62,9 @@ abstract class ReceiverListController extends Controller
         );
 
         return MailgunReceiverResource::collection(
-            $this->filtered($request)->latest('id')->simplePaginate($perPage),
+            // `tags` eager-loaded: the listing shows them, and without this
+            // a page of 50 rows is 50 extra queries.
+            $this->filtered($request)->with('tags')->latest('id')->simplePaginate($perPage),
         );
     }
 
@@ -136,6 +138,10 @@ abstract class ReceiverListController extends Controller
             // passed to the job because the upload and the processing are two
             // requests, and the choice belongs to the upload.
             'source_label' => $request->validated()['source_label'] ?? ReceiverSource::DEFAULT,
+            // Likewise the tags: the operator picks them on the upload form
+            // and the job that runs minutes later is the thing that applies
+            // them. An empty selection stores an empty list and tags nothing.
+            'tag_ids' => $request->tagIds(),
             'path' => $path,
             'status' => CampaignReceiverImport::STATUS_QUEUED,
         ]);

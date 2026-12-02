@@ -58,6 +58,30 @@ class StoreEmailScheduleRequest extends FormRequest
                 'integer', 'between:1,31',
             ],
 
+            /*
+             * The one-off's moment. `date` rather than a fixed format: the
+             * admin's picker sends ISO-8601 and a CSV-era client may send
+             * 'Y-m-d H:i', and both mean the same instant.
+             *
+             * NOT required to be in the future here — see withValidator(),
+             * which only demands that of a date the request is actually
+             * CHANGING. Editing the name of a campaign that already went out
+             * must not force its date to be moved.
+             */
+            'run_once_at'   => [
+                'nullable',
+                'required_if:frequency,' . EmailSchedule::FREQ_ONCE,
+                'date',
+            ],
+
+            /*
+             * WHICH TAGS of the list to mail. Absent or empty is the whole
+             * list — what every schedule does today — so this field can never
+             * change an existing schedule's audience by being left out.
+             */
+            'tag_ids'       => ['sometimes', 'nullable', 'array', 'max:50'],
+            'tag_ids.*'     => ['integer', 'exists:receiver_tags,id'],
+
             // Delivery transport. SMTP (default) uses the .env credentials as
             // before; SendGrid requires an ACTIVE stored key — an inactive or
             // missing key fails validation so a broken schedule can't be saved.
@@ -156,7 +180,84 @@ class StoreEmailScheduleRequest extends FormRequest
                     EmailSchedule::TEMPLATE_LABELS[$template] ?? $template,
                 ));
             }
+
+            /*
+             * Tags belong to the three GLOBAL lists. A site's own subscribers
+             * are not taggable, so the pair is refused on the way in rather
+             * than silently filtering by something that can never match — a
+             * campaign that quietly reaches nobody is the worst outcome here.
+             */
+            if (
+                $this->input('audience') === EmailSchedule::AUDIENCE_NEWSLETTERS
+                && $this->filledTagIds() !== []
+            ) {
+                $validator->errors()->add(
+                    'tag_ids',
+                    'Tags narrow a Custom Receivers or Warmup list. Newsletter subscribers belong to a site and carry no tags.',
+                );
+            }
+
+            /*
+             * A one-off may only be SET to a moment that is still coming.
+             * Checked against the stored value so that editing anything else
+             * on a campaign whose date has passed is still possible; moving
+             * the date is what asks for it to be in the future.
+             */
+            if ($this->input('frequency') === EmailSchedule::FREQ_ONCE && $this->runOnceAtChanged()) {
+                $when = $this->input('run_once_at');
+
+                if (is_string($when) && $when !== '' && strtotime($when) !== false && strtotime($when) <= time()) {
+                    $validator->errors()->add(
+                        'run_once_at',
+                        'Pick a date and time in the future. A one-off campaign cannot be scheduled for a moment that has passed.',
+                    );
+                }
+            }
         });
+    }
+
+    /**
+     * The tag ids this request actually selects, as integers.
+     *
+     * @return list<int>
+     */
+    public function filledTagIds(): array
+    {
+        $ids = $this->input('tag_ids');
+
+        if (! is_array($ids)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $ids))));
+    }
+
+    /**
+     * Whether this request moves a one-off's date.
+     *
+     * TRUE on create, where there is nothing to compare against and every
+     * date is new. On update it compares against the stored minute, so a save
+     * that leaves the date alone is not asked to justify it.
+     */
+    private function runOnceAtChanged(): bool
+    {
+        $schedule = $this->route('schedule');
+
+        if (! $schedule instanceof EmailSchedule) {
+            return true;
+        }
+
+        $incoming = $this->input('run_once_at');
+        $incoming = is_string($incoming) && $incoming !== '' ? strtotime($incoming) : null;
+        $stored = $schedule->run_once_at?->getTimestamp();
+
+        if ($incoming === null || $incoming === false) {
+            return false;
+        }
+
+        // To the minute: the picker has no seconds and the dispatcher works
+        // in minutes, so a second's difference is not a change.
+        return $stored === null || intdiv($incoming, 60) !== intdiv($stored, 60);
     }
 
     /** Subject ceiling, shared with the admin form's counter. */
@@ -183,6 +284,24 @@ class StoreEmailScheduleRequest extends FormRequest
             'limit.required'              => 'Set how many emails one run sends.',
             'cooldown_days.required'      => 'Set how many days an address rests after receiving this email.',
         ];
+    }
+
+    /**
+     * The HH:MM to store: the one-off's own, or whatever the form sent.
+     *
+     * Returns the raw input unchanged for every other cadence, so this cannot
+     * affect a daily, weekly or monthly schedule.
+     */
+    private function derivedTime(): mixed
+    {
+        if ($this->frequency !== EmailSchedule::FREQ_ONCE) {
+            return $this->time;
+        }
+
+        $when = $this->input('run_once_at');
+        $timestamp = is_string($when) && $when !== '' ? strtotime($when) : false;
+
+        return $timestamp === false ? $this->time : date('H:i', $timestamp);
     }
 
     protected function prepareForValidation(): void
@@ -217,6 +336,19 @@ class StoreEmailScheduleRequest extends FormRequest
             'audience'        => $this->audience ?? EmailSchedule::AUDIENCE_NEWSLETTERS,
             'day_of_week'     => $this->frequency === EmailSchedule::FREQ_WEEKLY ? $this->day_of_week : null,
             'day_of_month'    => $this->frequency === EmailSchedule::FREQ_MONTHLY ? $this->day_of_month : null,
+            // Only a one-off keeps a date; switching cadence clears it, the
+            // same way switching clears the weekday and the day of month.
+            'run_once_at'     => $this->frequency === EmailSchedule::FREQ_ONCE ? $this->run_once_at : null,
+            /*
+             * `time` is DERIVED for a one-off, not asked for.
+             *
+             * The form shows one date-and-time control, so there is no
+             * separate time to send — but `time` is required for every
+             * schedule and, more importantly, the dispatcher pre-filters on
+             * it. Writing the one-off's own HH:MM there is what lets that
+             * query stay exactly as it is for the whole network.
+             */
+            'time'            => $this->derivedTime(),
             'provider'        => $provider,
             // Each provider keeps only its own credential; switching provider
             // clears the other, so a stale id can never be resolved at send time.
