@@ -13,7 +13,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 /**
  * An admin-defined scheduled promotion campaign: a site's promotion email, sent
  * to the newest `limit` addresses of one list, skipping anyone who received that
- * template from that site within `cooldown_days`.
+ * template from that site within `cooldown_days` — unless the rest period is
+ * switched off, see {@see honoursCooldown()}.
  *
  * {@see isDue()} decides whether it should run now; who it reaches is
  * {@see \App\Services\ScheduleRecipientService}'s alone.
@@ -187,7 +188,11 @@ class EmailSchedule extends Model
         'custom_html',
         'audience',
         'limit',
+        // Whether the audience also includes addresses carrying no tag.
+        'include_untagged',
         'cooldown_days',
+        // Whether the rest period is switched off entirely.
+        'ignore_cooldown',
         'include_unsubscribed',
         'frequency',
         'time',
@@ -205,6 +210,8 @@ class EmailSchedule extends Model
         return [
             'limit'                => 'integer',
             'cooldown_days'        => 'integer',
+            'ignore_cooldown'      => 'boolean',
+            'include_untagged'     => 'boolean',
             'include_unsubscribed' => 'boolean',
             'day_of_week'     => 'integer',
             'day_of_month'    => 'integer',
@@ -506,6 +513,24 @@ class EmailSchedule extends Model
         return $tags->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
     }
 
+    /**
+     * Whether the audience also takes in addresses carrying NO tag.
+     *
+     * FALSE for newsletters whatever the column says, for exactly the reason
+     * {@see tagIds()} returns an empty list there: a site's own subscribers
+     * are not a taggable list, so "untagged" is every one of them and the flag
+     * would silently mean nothing while looking like a filter. Validation
+     * refuses the pair on the way in; this is the backstop for a stored row.
+     */
+    public function includesUntagged(): bool
+    {
+        if ($this->audienceModel() === null) {
+            return false;
+        }
+
+        return (bool) $this->include_untagged;
+    }
+
     /** How many addresses one run takes; 0 when no count is set. */
     public function runLimit(): int
     {
@@ -516,6 +541,30 @@ class EmailSchedule extends Model
     public function cooldownDays(): int
     {
         return max(self::MIN_COOLDOWN_DAYS, min((int) ($this->cooldown_days ?? 1), self::MAX_COOLDOWN_DAYS));
+    }
+
+    /**
+     * Whether the rest period applies at all.
+     *
+     * TRUE for every schedule unless an admin deliberately switched it off,
+     * and true for every row written before the column existed — `cooldown_days`
+     * is clamped to at least one day in two places on purpose, and this is the
+     * only way past that clamp.
+     *
+     * With it off, a run takes the newest `limit` addresses that may be mailed
+     * REGARDLESS of when they were last mailed, so a recurring schedule keeps
+     * contacting the same head of the list instead of walking down it. That is
+     * what a warmup list wants and what a 20k receivers list does not; the form
+     * says so where the box is.
+     *
+     * It switches off ONE rule and no other. The site's opt-out list, the
+     * receiver lists' suppression and one-send-per-day claim, and the
+     * newsletter audience's own 24-hour promotion dedup are all untouched, so
+     * nobody can be mailed twice in a day by this.
+     */
+    public function honoursCooldown(): bool
+    {
+        return ! (bool) $this->ignore_cooldown;
     }
 
     /**

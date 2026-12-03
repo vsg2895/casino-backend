@@ -102,6 +102,92 @@ class ReceiverTagAudienceTest extends TestCase
         );
     }
 
+    // ── "no tags" as an audience of its own ─────────────────────────────────
+
+    /**
+     * The set that tag ids cannot name.
+     *
+     * Every address that predates tagging carries none, and there is no tag
+     * meaning "the rest" — so without this flag an operator who imports one
+     * batch under a tag has no way to mail EVERYONE ELSE.
+     */
+    public function test_include_untagged_alone_mails_only_the_addresses_with_no_tag(): void
+    {
+        [$site] = $this->siteWithKey();
+        $vip = ReceiverTag::findOrCreateNamed('VIP');
+
+        $this->receiver('vip@example.test')->tags()->attach($vip->id);
+        $this->receiver('plain@example.test');
+        $this->receiver('other@example.test');
+
+        $schedule = $this->schedule($site, EmailSchedule::AUDIENCE_MAILGUN_RECEIVERS, [
+            'include_untagged' => true,
+        ]);
+
+        $this->assertSame(
+            ['other@example.test', 'plain@example.test'],
+            $this->audience($schedule)
+        );
+    }
+
+    /** OR, like every other selection in this control: untagged PLUS that tag. */
+    public function test_include_untagged_beside_a_tag_mails_both_sets(): void
+    {
+        [$site] = $this->siteWithKey();
+        $vip = ReceiverTag::findOrCreateNamed('VIP');
+        $black = ReceiverTag::findOrCreateNamed('Black Friday');
+
+        $this->receiver('vip@example.test')->tags()->attach($vip->id);
+        $this->receiver('black@example.test')->tags()->attach($black->id);
+        $this->receiver('plain@example.test');
+
+        $schedule = $this->schedule($site, EmailSchedule::AUDIENCE_MAILGUN_RECEIVERS, [
+            'include_untagged' => true,
+        ]);
+        $schedule->tags()->sync([$vip->id]);
+
+        // Not black@: it carries a tag, and not the one chosen.
+        $this->assertSame(
+            ['plain@example.test', 'vip@example.test'],
+            $this->audience($schedule)
+        );
+    }
+
+    /** An address carrying two tags is still tagged, so "no tags" must miss it. */
+    public function test_include_untagged_skips_an_address_tagged_with_anything_at_all(): void
+    {
+        [$site] = $this->siteWithKey();
+        $vip = ReceiverTag::findOrCreateNamed('VIP');
+        $black = ReceiverTag::findOrCreateNamed('Black Friday');
+
+        $this->receiver('both@example.test')->tags()->attach([$vip->id, $black->id]);
+        $this->receiver('plain@example.test');
+
+        $schedule = $this->schedule($site, EmailSchedule::AUDIENCE_MAILGUN_RECEIVERS, [
+            'include_untagged' => true,
+        ]);
+
+        $this->assertSame(['plain@example.test'], $this->audience($schedule));
+    }
+
+    /** Off is the state every schedule written before this carries. */
+    public function test_include_untagged_defaults_to_off_and_changes_nothing(): void
+    {
+        [$site] = $this->siteWithKey();
+        $vip = ReceiverTag::findOrCreateNamed('VIP');
+
+        $this->receiver('vip@example.test')->tags()->attach($vip->id);
+        $this->receiver('plain@example.test');
+
+        $schedule = $this->schedule($site, EmailSchedule::AUDIENCE_MAILGUN_RECEIVERS);
+
+        $this->assertFalse($schedule->fresh()->includesUntagged());
+        $this->assertSame(
+            ['plain@example.test', 'vip@example.test'],
+            $this->audience($schedule)
+        );
+    }
+
     // ── the narrowing ───────────────────────────────────────────────────────
 
     public function test_a_tag_narrows_the_audience_to_the_addresses_carrying_it(): void

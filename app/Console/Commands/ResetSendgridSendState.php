@@ -4,11 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\EmailSchedule;
-use App\Models\ScheduleSendHistory;
-use App\Models\SendgridReceiver;
-use App\Models\SendgridReceiverSend;
-use App\Models\Site;
+use App\Models\{SendgridReceiverSend, ScheduleSendHistory, SendgridReceiver, EmailSchedule, Site};
 use App\Services\MailgunReceiverSendStateResetter;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;

@@ -205,12 +205,18 @@ class SendScheduleListBatchJob implements ShouldQueue
         // Rested per TEMPLATE, not per site: an address that received this
         // site's promotion is not resting against its custom campaign, and the
         // admin set a cooldown for the campaign they configured.
-        $resting = array_flip(ScheduleSendHistory::restingAmong(
-            $this->siteId,
-            $context->template,
-            $schedule?->cooldownDays() ?? EmailSchedule::MIN_COOLDOWN_DAYS,
-            $recipients->pluck('email')->all(),
-        ));
+        // Not consulted at all when the schedule switched the rest period off:
+        // the audience query included these addresses on purpose, and a
+        // re-check that still applied the window would skip every one of them
+        // and report a run that mailed nobody.
+        $resting = ($schedule?->honoursCooldown() ?? true)
+            ? array_flip(ScheduleSendHistory::restingAmong(
+                $this->siteId,
+                $context->template,
+                $schedule?->cooldownDays() ?? EmailSchedule::MIN_COOLDOWN_DAYS,
+                $recipients->pluck('email')->all(),
+            ))
+            : [];
 
         /*
          * Anyone who opted out of THIS SITE, on any list and through any

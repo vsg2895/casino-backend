@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Http\Controllers\Concerns\FiltersByReceiverTags;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\BulkMailgunReceiversRequest;
 use App\Http\Requests\Admin\ImportMailgunReceiversRequest;
@@ -39,6 +40,9 @@ use Illuminate\Http\Response;
  */
 abstract class ReceiverListController extends Controller
 {
+    // The tag picker, read the same way here and on the warmup screen.
+    use FiltersByReceiverTags;
+
     private const int DEFAULT_PER_PAGE = 50;
 
     private const int MAX_PER_PAGE = 200;
@@ -269,6 +273,21 @@ abstract class ReceiverListController extends Controller
         if ($source !== null) {
             $query->where('source_label', $source->value);
         }
+
+        /*
+         * TAGS, and "no tags" as a choice of its own.
+         *
+         * The same audience the schedule form's tag picker describes, through
+         * the same scope — so an operator can read what a filtered page shows
+         * against what a schedule with that selection would mail, rather than
+         * two screens answering "who is in this tag" differently.
+         *
+         * An empty selection filters nothing, exactly as `source` does above.
+         * `untagged=1` alone is the addresses carrying no tag at all; with tag
+         * ids it is OR'd with them, because that is what this control means
+         * everywhere else in the admin.
+         */
+        $this->applyTagFilter($query, $request);
 
         // Has this address been mailed at all?
         //

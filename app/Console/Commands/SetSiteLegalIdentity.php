@@ -5,14 +5,10 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Jobs\RevalidateNextJsSites;
-use App\Models\CmsPage;
-use App\Models\Site;
-use App\Support\LegalIdentity;
-use App\Support\LegalPageContent;
-use App\Support\SiteCache;
+use App\Models\{Site, CmsPage};
+use App\Support\{LegalPageContent, LegalIdentity, SiteCache};
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\{Schema, DB};
 use Throwable;
 
 /**

@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\SpecialOfferVisit;
-use App\Models\SpecialOfferVisitIp;
+use App\Models\{SpecialOfferVisit, SpecialOfferVisitIp};
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;

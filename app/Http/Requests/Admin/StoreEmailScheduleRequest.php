@@ -35,11 +35,20 @@ class StoreEmailScheduleRequest extends FormRequest
             // How many addresses one run takes, newest first.
             'limit'         => ['required', 'integer', 'min:1', 'max:' . EmailSchedule::MAX_LIMIT],
             // Skip anyone who received this site's promotion within N days.
+            //
+            // Still required with `ignore_cooldown` on: the number is kept, not
+            // cleared, so unchecking the box restores the window the schedule
+            // already had instead of silently falling back to one day.
             'cooldown_days' => [
                 'required', 'integer',
                 'min:' . EmailSchedule::MIN_COOLDOWN_DAYS,
                 'max:' . EmailSchedule::MAX_COOLDOWN_DAYS,
             ],
+
+            // Switch the rest period off: mail every eligible address on every
+            // run, however recently it was last mailed. Absent means NO, which
+            // is what every schedule does.
+            'ignore_cooldown' => ['sometimes', 'boolean'],
 
             // Whether this schedule may mail addresses that opted out of its
             // site. Absent means NO, which is what every schedule does.
@@ -81,6 +90,16 @@ class StoreEmailScheduleRequest extends FormRequest
              */
             'tag_ids'       => ['sometimes', 'nullable', 'array', 'max:50'],
             'tag_ids.*'     => ['integer', 'exists:receiver_tags,id'],
+
+            /*
+             * …and whether the UNTAGGED addresses are in the audience too.
+             *
+             * Its own field rather than a magic id in `tag_ids`, because that
+             * array is synced into a pivot with a real foreign key. Absent is
+             * false, so a client that has never heard of it saves the audience
+             * it always saved.
+             */
+            'include_untagged' => ['sometimes', 'boolean'],
 
             // Delivery transport. SMTP (default) uses the .env credentials as
             // before; SendGrid requires an ACTIVE stored key — an inactive or
@@ -189,7 +208,7 @@ class StoreEmailScheduleRequest extends FormRequest
              */
             if (
                 $this->input('audience') === EmailSchedule::AUDIENCE_NEWSLETTERS
-                && $this->filledTagIds() !== []
+                && ($this->filledTagIds() !== [] || $this->boolean('include_untagged'))
             ) {
                 $validator->errors()->add(
                     'tag_ids',

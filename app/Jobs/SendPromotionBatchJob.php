@@ -287,13 +287,22 @@ class SendPromotionBatchJob implements ShouldQueue
 
             // Rested per TEMPLATE: an address that received this site's
             // promotion is not resting against its custom campaign.
-            foreach (ScheduleSendHistory::restingAmong(
-                $this->siteId,
-                $context->template,
-                $schedule?->cooldownDays() ?? EmailSchedule::MIN_COOLDOWN_DAYS,
-                $recipients->pluck('email')->all(),
-            ) as $resting) {
-                $alreadySent[$resting] = true;
+            //
+            // Skipped entirely when the schedule switched the rest period off,
+            // or this re-check would drop everyone the audience query just
+            // deliberately included. The 24-hour promotion dedup above is NOT
+            // part of that switch: it is the site's own rule, shared with the
+            // after-verification email, and still stops a second promotion in
+            // one day.
+            if ($schedule?->honoursCooldown() ?? true) {
+                foreach (ScheduleSendHistory::restingAmong(
+                    $this->siteId,
+                    $context->template,
+                    $schedule?->cooldownDays() ?? EmailSchedule::MIN_COOLDOWN_DAYS,
+                    $recipients->pluck('email')->all(),
+                ) as $resting) {
+                    $alreadySent[$resting] = true;
+                }
             }
         }
 

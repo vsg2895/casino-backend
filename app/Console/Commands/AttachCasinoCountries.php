@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\Casino;
-use App\Models\Country;
+use App\Models\{Casino, Country};
 use App\Support\SiteCache;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;

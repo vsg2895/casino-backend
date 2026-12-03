@@ -334,6 +334,9 @@ Route::prefix('v1')->group(function () {
         Route::get('forum-member-posts', [ForumModerationController::class, 'memberIndex']);
 
         Route::get('forum-members/count', [ForumModerationController::class, 'membersCount']);
+        // Same literal-before-parameterised rule: `export` would otherwise be
+        // read as a {forumUser} id by the routes below.
+        Route::get('forum-members/export', [ForumModerationController::class, 'membersExport']);
         Route::get('forum-members', [ForumModerationController::class, 'members']);
         Route::get('forum-members/{forumUser}/posts', [ForumModerationController::class, 'memberPosts']);
         Route::patch('forum-members/{forumUser}/role', [ForumModerationController::class, 'memberRole']);

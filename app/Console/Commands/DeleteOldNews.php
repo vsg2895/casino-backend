@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\Article;
-use App\Models\Site;
+use App\Models\{Article, Site};
 use App\Services\News\NewsRemovalService;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;

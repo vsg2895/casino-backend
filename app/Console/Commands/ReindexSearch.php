@@ -4,14 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\BonusCategory;
-use App\Models\Casino;
-use App\Models\CasinoReview;
-use App\Models\Category;
-use App\Models\CmsPage;
-use App\Models\SearchIndexEntry;
-use App\Models\Site;
-use App\Models\SpecialOffer;
+use App\Models\{BonusCategory, SpecialOffer, CasinoReview, SearchIndexEntry, Category, CmsPage, Casino, Site};
 use App\Services\Search\SearchIndexer;
 use Illuminate\Console\Command;
 

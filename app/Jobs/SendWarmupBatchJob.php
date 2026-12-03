@@ -4,26 +4,17 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\Site;
-use App\Models\WarmupEmail;
-use App\Models\WarmupSend;
-use App\Models\WarmupSendRecipient;
-use App\Services\Mail\RateLimitDecision;
-use App\Services\Mail\WarmupCustomContent;
-use App\Services\Mail\WarmupMailResolver;
-use App\Services\Mail\WarmupRateLimiter;
+use App\Models\{WarmupSendRecipient, WarmupSend, WarmupEmail, Site};
+use App\Services\Mail\{RateLimitDecision, WarmupMailResolver, WarmupCustomContent, WarmupRateLimiter};
 use App\Support\Mail\PacedDelivery;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Mail\Mailer;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Mail\Mailable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\{DB, Log, Mail};
 use Throwable;
 
 /**

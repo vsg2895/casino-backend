@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\CampaignReceiver;
-use App\Models\MailgunReceiver;
+use App\Models\{CampaignReceiver, MailgunReceiver};
 use App\Services\CampaignReceiverPurger;
 use Carbon\Exceptions\InvalidFormatException;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Carbon;
-use Illuminate\Support\Str;
+use Illuminate\Support\{Carbon, Str};
 
 /**
  * Removes addresses from a Custom Receivers list in bulk — a real

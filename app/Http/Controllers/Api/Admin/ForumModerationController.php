@@ -12,10 +12,14 @@ use App\Models\ForumPost;
 use App\Models\ForumReport;
 use App\Models\ForumUser;
 use App\Services\Forum\ForumModerationService;
+use App\Support\CsvExport;
+use App\Support\EagerCursor;
+use App\Support\XlsxExport;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * The moderation queue.
@@ -31,6 +35,11 @@ use Symfony\Component\HttpFoundation\Response;
 class ForumModerationController extends Controller
 {
     private const int PER_PAGE = 25;
+
+    /** The two shapes the Users export can be asked for. */
+    private const string EXPORT_CSV = 'csv';
+
+    private const string EXPORT_XLSX = 'xlsx';
 
     /**
      * The queue.
@@ -383,6 +392,74 @@ class ForumModerationController extends Controller
     public function membersCount(Request $request): JsonResponse
     {
         return response()->json(['total' => $this->filteredMembers($this->memberFilters($request))->count()]);
+    }
+
+    /**
+     * The Users screen, as a spreadsheet.
+     *
+     * EXACTLY the rows on screen: it is built from {@see memberFilters()} and
+     * {@see filteredMembers()}, the same pair the listing and the COUNT use,
+     * search included. An export that quietly ignored a filter would be found
+     * out only after somebody had mailed the wrong people from it.
+     *
+     * Streamed through {@see EagerCursor}, not `cursor()`: cursor() drops the
+     * `with('site')` and would run one `sites` query per member. One row is in
+     * memory at a time either way, so the file scales with the member table.
+     *
+     * Timestamps are UTC — the zone they are stored in — and the headings say
+     * so, in a shape a spreadsheet can sort (`Y-m-d H:i`). The screen renders
+     * them in the reader's own zone; a file does not know who will open it, and
+     * a silently local timestamp in a shared file is a worse answer than an
+     * explicit UTC one. Empty means the thing never happened: never confirmed,
+     * never signed in. A dash would be a word in a date column, which a
+     * spreadsheet can neither sort nor filter.
+     *
+     * NOTHING SECRET LEAVES. No password hash, no remember token, no session:
+     * this is the same information the screen already shows, plus the ban
+     * detail that lives behind a cell.
+     *
+     * `?format=xlsx` writes the same rows as a workbook instead. One endpoint
+     * and one row-builder for both, so the two files can never hold different
+     * columns — only the writer differs. An unknown format is a 422 rather
+     * than a quiet fallback: handing back a .csv to something that asked for a
+     * workbook is the kind of answer that is noticed by a parser, not a person.
+     */
+    public function membersExport(Request $request): StreamedResponse
+    {
+        $format = $request->validate([
+            'format' => ['nullable', 'string', 'in:csv,xlsx'],
+        ])['format'] ?? self::EXPORT_CSV;
+
+        $rows = EagerCursor::of(
+            $this->filteredMembers($this->memberFilters($request))
+                ->with('site:id,name,slug')
+                ->orderByDesc('id'),
+        )->map(fn (ForumUser $m): array => [
+            $m->display_name,
+            $m->email,
+            $m->role,
+            $m->status,
+            $m->email_verified_at?->utc()->format('Y-m-d H:i') ?? '',
+            $m->created_at?->utc()->format('Y-m-d H:i') ?? '',
+            $m->last_seen_at?->utc()->format('Y-m-d H:i') ?? '',
+            (int) $m->approved_posts_count,
+            (int) $m->posts_count,
+            $m->banned_until?->utc()->format('Y-m-d H:i') ?? '',
+            $m->ban_reason ?? '',
+            $m->site?->name ?? '',
+        ]);
+
+        $filename = 'forum-users-' . now()->format('Y-m-d') . '.' . $format;
+        $headings = [
+            'Name', 'Email', 'Role', 'Status',
+            'Confirmed at (UTC)', 'Registered at (UTC)', 'Last seen at (UTC)',
+            'Posts accepted', 'Posts written',
+            'Banned until (UTC)', 'Ban reason', 'Site',
+        ];
+
+        return $format === self::EXPORT_XLSX
+            ? XlsxExport::download($filename, $headings, $rows)
+            : CsvExport::download($filename, $headings, $rows);
     }
 
     /**

@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Jobs\RevalidateNextJsSites;
-use App\Models\Article;
-use App\Models\Site;
+use App\Models\{Article, Site};
 use App\Support\SiteCache;
 use Illuminate\Console\Command;
 use Illuminate\Support\{Carbon, Collection};

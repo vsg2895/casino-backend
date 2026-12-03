@@ -50,7 +50,9 @@ use Illuminate\Support\Collection;
  *    the site's, not the list's, so it is applied to all four. A schedule with
  *    `include_unsubscribed` deliberately turned on is the one exception;
  *  - anyone RESTING: who received THIS SCHEDULE'S TEMPLATE within its
- *    `cooldown_days` ({@see ScheduleSendHistory::scopeResting()}).
+ *    `cooldown_days` ({@see ScheduleSendHistory::scopeResting()}) — unless the
+ *    schedule switched the rest period off (`ignore_cooldown`), which a warmup
+ *    schedule wants and a long list very rarely does.
  *
  * Filtering happens BEFORE the cap, as warmup's cooldown does: the newest N
  * that may be mailed, not the newest N minus those that may not. So each run
@@ -79,7 +81,7 @@ class ScheduleRecipientService
 
         $query = $model === null
             ? $this->newsletters($schedule, $now)
-            : $this->list($model, $schedule->tagIds());
+            : $this->list($model, $schedule->tagIds(), $schedule->includesUntagged());
 
         $table = $query->getModel()->getTable();
         $siteId = (int) $schedule->site_id;
@@ -92,10 +94,23 @@ class ScheduleRecipientService
             self::excludeOptedOut($query, $siteId, $table);
         }
 
-        return $query
-            ->whereNotExists(static function (QueryBuilder $sub) use ($siteId, $days, $table, $now, $template): void {
+        /*
+         * THE REST PERIOD, unless this schedule switched it off.
+         *
+         * Off, the clause is not added at all — the plan is the one this query
+         * had before cooldowns, not a window of zero days. `cooldownDays()`
+         * clamps to at least one day and `cooldownCutoff()` clamps again, so a
+         * number can never express "no cooldown"; the flag is the only way
+         * past that, which is what makes "every run mails the same head of the
+         * list" a decision rather than an arithmetic accident.
+         */
+        if ($schedule->honoursCooldown()) {
+            $query->whereNotExists(static function (QueryBuilder $sub) use ($siteId, $days, $table, $now, $template): void {
                 ScheduleSendHistory::scopeResting($sub, $siteId, $template, $days, $table . '.email', $now);
-            })
+            });
+        }
+
+        return $query
             ->orderByDesc($table . '.created_at')
             ->orderByDesc($table . '.id');
     }
@@ -236,9 +251,11 @@ class ScheduleRecipientService
      * today — so a schedule cannot reach someone the list itself would not.
      *
      * @param  class-string<Model>  $model
-     * @param  list<int>  $tagIds  empty = the whole list, as before tags existed
+     * @param  list<int>  $tagIds  empty, with $includeUntagged false = the whole
+     *                             list, as before tags existed
+     * @param  bool  $includeUntagged  also take addresses carrying no tag at all
      */
-    private function list(string $model, array $tagIds): Builder
+    private function list(string $model, array $tagIds, bool $includeUntagged = false): Builder
     {
         // Every global list is sendable-scoped: warmup gained its own opt-out
         // in 2026-12 and honours it here exactly as the receiver lists do.
@@ -263,10 +280,14 @@ class ScheduleRecipientService
          * actually be mailed" rather than "this many candidates, some of
          * which get dropped".
          *
-         * An empty selection adds no clause at all: the same query, the same
-         * plan and the same audience the schedule had before tags existed.
+         * Nothing selected — no tags AND not "untagged" — adds no clause at
+         * all: the same query, the same plan and the same audience the
+         * schedule had before tags existed.
+         *
+         * "Untagged" is a selection like any other and is OR'd with the ids,
+         * because "any of them" is what this control has always meant.
          */
-        $query->taggedWithAny($tagIds);
+        $query->inTagSelection($tagIds, $includeUntagged);
 
         return $query;
     }

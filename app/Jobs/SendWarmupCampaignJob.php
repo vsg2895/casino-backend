@@ -4,19 +4,15 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\Site;
-use App\Models\WarmupSend;
+use App\Models\{Site, WarmupSend};
 use App\Services\Mail\WarmupMailResolver;
 use App\Services\WarmupRecipientService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Queue\{SerializesModels, InteractsWithQueue};
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\{DB, Log, Cache};
 use Throwable;
 
 /**

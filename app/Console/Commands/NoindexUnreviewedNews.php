@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Jobs\RevalidateNextJsSites;
-use App\Models\Article;
-use App\Models\Site;
+use App\Models\{Site, Article};
 use App\Services\News\NewsIndexGate;
 use App\Support\SiteCache;
 use Illuminate\Console\Command;

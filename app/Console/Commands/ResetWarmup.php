@@ -5,13 +5,10 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Jobs\SendWarmupCampaignJob;
-use App\Models\WarmupEmail;
-use App\Models\WarmupSend;
-use App\Models\WarmupSendRecipient;
+use App\Models\{WarmupSendRecipient, WarmupEmail, WarmupSend};
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{Cache, DB};
 use Throwable;
 
 /**

@@ -4,16 +4,13 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\CampaignReceiverImport;
-use App\Models\MailgunReceiverImport;
+use App\Models\{CampaignReceiverImport, MailgunReceiverImport};
 use App\Services\MailgunReceiverImportService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
+use Illuminate\Support\Facades\{Log, Storage};
 use Throwable;
 
 /**

@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\SpecialOfferVisit;
-use App\Models\SpecialOfferVisitIp;
+use App\Models\{SpecialOfferVisit, SpecialOfferVisitIp};
 use App\Services\IpInfo\IpInfoService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
 
 /**
  * Attaches geography to every public address of one visit.

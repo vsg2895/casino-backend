@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Http\Controllers\Concerns\FiltersByReceiverTags;
 use App\Http\Controllers\Concerns\RespondsWithQueuedRun;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\BulkWarmupEmailIdsRequest;
@@ -44,6 +45,8 @@ use Throwable;
  */
 class WarmupEmailController extends Controller
 {
+    // The tag picker, read the same way as on the Custom Receivers screens.
+    use FiltersByReceiverTags;
     use RespondsWithQueuedRun;
 
     public function __construct(private readonly EmailTemplateCatalog $templates) {}
@@ -448,7 +451,22 @@ class WarmupEmailController extends Controller
      */
     private function filtered(Request $request): Builder
     {
-        return WarmupEmail::query()->search($request->query('search'));
+        $query = WarmupEmail::query()->search($request->query('search'));
+
+        /*
+         * TAGS, and "no tags" as a choice of its own.
+         *
+         * The same picker, the same scope and the same query string as the
+         * Custom Receivers screens — warmup carries tags for the same reason
+         * they do, and a schedule on the warmup audience filters by them in
+         * exactly this way. So the rows shown here are the rows such a
+         * schedule would draw from, before its own opt-out and rest-period
+         * rules narrow them further.
+         *
+         * The EXPORT runs through this method too, so a filtered screen and
+         * its .xlsx hold the same addresses.
+         */
+        return $this->applyTagFilter($query, $request);
     }
 
     /**

@@ -5,9 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Http\Controllers\Api\Public\BonusController;
-use App\Models\BonusCategory;
-use App\Models\Site;
-use App\Models\SpecialOffer;
+use App\Models\{Site, BonusCategory, SpecialOffer};
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;

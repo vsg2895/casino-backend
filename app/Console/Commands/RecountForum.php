@@ -4,16 +4,12 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\ForumArticle;
-use App\Models\ForumCategory;
-use App\Models\ForumPost;
-use App\Models\ForumUser;
-use App\Models\Site;
+use App\Models\{ForumArticle, ForumCategory, ForumPost, ForumUser, Site};
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Rebuilds every denormalised forum counter from the source rows.
+ * Rebuilds every denormalized forum counter from the source rows.
  *
  * The observers keep the totals correct in normal operation. This command is
  * what makes that safe to rely on: a repair that can be run at any time, so a

@@ -6,8 +6,7 @@ namespace App\Console\Commands;
 
 use App\Models\Casino;
 use Illuminate\Console\Command;
-use Symfony\Component\Console\Helper\Table;
-use Symfony\Component\Console\Helper\TableSeparator;
+use Symfony\Component\Console\Helper\{TableSeparator, Table};
 use Symfony\Component\Console\Terminal;
 
 /**

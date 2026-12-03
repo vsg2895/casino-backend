@@ -33,6 +33,10 @@ class EmailScheduleResource extends JsonResource
             'audience'      => $this->audienceKey(),
             'limit'         => $this->limit,
             'cooldown_days' => $this->cooldownDays(),
+            // Whether that window applies at all. The days are still reported
+            // when it does not, because the form keeps them for the moment the
+            // box is unchecked again.
+            'ignore_cooldown' => ! $this->honoursCooldown(),
             // Off for every schedule unless an admin deliberately turned it on.
             'include_unsubscribed' => $this->includesUnsubscribed(),
             // Non-null when the schedule cannot send (a legacy row with no count).
@@ -67,6 +71,13 @@ class EmailScheduleResource extends JsonResource
              * written before tags existed carries.
              */
             'tags'          => ReceiverTagResource::collection($this->whenLoaded('tags')),
+
+            /*
+             * …and whether the addresses carrying NO tag are in the audience
+             * as well. OR'd with the tags above, so this plus an empty `tags`
+             * is "the untagged ones only" and this plus a tag is "both".
+             */
+            'include_untagged' => (bool) $this->include_untagged,
 
             'provider'        => $this->provider,
             'sendgrid_key_id' => $this->sendgrid_key_id,

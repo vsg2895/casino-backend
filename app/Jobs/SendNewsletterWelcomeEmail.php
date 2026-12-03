@@ -4,19 +4,14 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\Newsletter;
-use App\Models\Site;
-use App\Models\Unsubscribe;
-use App\Models\VerifyEmailSend;
+use App\Models\{Newsletter, VerifyEmailSend, Unsubscribe, Site};
 use App\Services\VerifyEmailService;
 use App\Support\Mail\SiteSender;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
+use Illuminate\Support\Facades\{Log, Mail};
 use Throwable;
 
 /**

@@ -5,24 +5,17 @@ declare(strict_types=1);
 namespace App\Jobs;
 
 use App\Exceptions\PromotionMailerException;
-use App\Models\ForumUser;
-use App\Models\PromotionEmailHistory;
-use App\Models\Unsubscribe;
-use App\Models\VerificationPromotionEmail;
-use App\Models\VerificationPromotionSend;
-use App\Services\Mail\PromotionMailerFactory;
-use App\Services\Mail\WarmupRateLimiter;
+use App\Models\{VerificationPromotionSend, VerificationPromotionEmail, PromotionEmailHistory, ForumUser, Unsubscribe};
+use App\Services\Mail\{PromotionMailerFactory, WarmupRateLimiter};
 use App\Services\PostVerificationPromotionEmailService;
 use App\Support\Mail\PacedDelivery;
 use App\Support\Mail\SendingAccount;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\{Cache, Log};
 use Throwable;
 
 /**

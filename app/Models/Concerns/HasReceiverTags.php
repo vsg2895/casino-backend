@@ -94,16 +94,73 @@ trait HasReceiverTags
             return $query;
         }
 
-        $table = $query->getModel()->getTable();
-        $morphKey = $query->getModel()->getMorphClass();
+        $model = $query->getModel();
 
-        return $query->whereExists(static function ($sub) use ($tagIds, $table, $morphKey): void {
+        return $query->whereExists(self::tagLinkExists($model->getTable(), $model->getMorphClass(), $tagIds));
+    }
+
+    /**
+     * The audience a schedule's tag picker describes: any of these tags, and
+     * optionally the addresses that carry NO tag at all.
+     *
+     * "Untagged" is a real audience and not the absence of one. An operator
+     * who imports a batch under one tag and then wants to mail EVERYONE ELSE
+     * has no way to say so with tag ids alone — every address that predates
+     * tagging is untagged, and there is no tag that means "the rest".
+     *
+     * The two parts are OR'd, because that is already what this control means:
+     * "any of them". Untagged plus `black-friday` is the untagged list plus
+     * that batch, and untagged alone is the untagged list. NEITHER selected is
+     * still the whole list — the compatibility guarantee every schedule
+     * written before tags existed depends on.
+     *
+     * @param  Builder<Model>  $query
+     * @param  list<int>  $tagIds
+     * @return Builder<Model>
+     */
+    public function scopeInTagSelection(Builder $query, array $tagIds, bool $includeUntagged = false): Builder
+    {
+        $tagIds = array_values(array_unique(array_filter(array_map('intval', $tagIds))));
+
+        if (! $includeUntagged) {
+            // Including the empty case, which adds no clause at all.
+            return $query->taggedWithAny($tagIds);
+        }
+
+        $model = $query->getModel();
+        $table = $model->getTable();
+        $morphKey = $model->getMorphClass();
+
+        if ($tagIds === []) {
+            return $query->whereNotExists(self::tagLinkExists($table, $morphKey, null));
+        }
+
+        return $query->where(static function (Builder $q) use ($tagIds, $table, $morphKey): void {
+            $q->whereExists(self::tagLinkExists($table, $morphKey, $tagIds))
+                ->orWhereNotExists(self::tagLinkExists($table, $morphKey, null));
+        });
+    }
+
+    /**
+     * One correlated subquery over `receiver_taggables`, so the "has one of
+     * these tags" and "has no tag" tests can never disagree about what a link
+     * for this list is. `$tagIds` null means ANY link.
+     *
+     * @param  list<int>|null  $tagIds
+     * @return \Closure(\Illuminate\Database\Query\Builder): void
+     */
+    private static function tagLinkExists(string $table, string $morphKey, ?array $tagIds): \Closure
+    {
+        return static function ($sub) use ($tagIds, $table, $morphKey): void {
             $sub->selectRaw('1')
                 ->from('receiver_taggables')
                 ->whereColumn('receiver_taggables.taggable_id', $table . '.id')
-                ->where('receiver_taggables.taggable_type', $morphKey)
-                ->whereIn('receiver_taggables.receiver_tag_id', $tagIds);
-        });
+                ->where('receiver_taggables.taggable_type', $morphKey);
+
+            if ($tagIds !== null) {
+                $sub->whereIn('receiver_taggables.receiver_tag_id', $tagIds);
+            }
+        };
     }
 
     /**

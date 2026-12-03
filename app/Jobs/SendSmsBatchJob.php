@@ -4,20 +4,15 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\NewsletterBasedOnPhone;
-use App\Models\PhoneSmsHistory;
-use App\Models\TwilioConfig;
-use App\Services\Sms\SmsSendResult;
-use App\Services\Sms\TwilioSmsClient;
+use App\Models\{NewsletterBasedOnPhone, TwilioConfig, PhoneSmsHistory};
+use App\Services\Sms\{SmsSendResult, TwilioSmsClient};
 use App\Support\Phone\PhoneNumber;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\{DB, Log};
 use Throwable;
 
 /**

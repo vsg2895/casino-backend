@@ -4,18 +4,13 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Jobs\SendVerificationPromotionJob;
-use App\Jobs\SendRegistrationPromotionJob;
-use App\Models\Newsletter;
-use App\Models\ForumUser;
-use App\Models\VerificationPromotionEmail;
-use App\Support\ClockFacts;
+use App\Jobs\{SendVerificationPromotionJob, SendRegistrationPromotionJob};
+use App\Models\{VerificationPromotionEmail, Newsletter, ForumUser};
 use Carbon\CarbonInterface;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Log;
 
 /**
  * Finds subscribers who are now eligible for the post-verification promotion and

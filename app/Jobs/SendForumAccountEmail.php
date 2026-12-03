@@ -5,14 +5,12 @@ declare(strict_types=1);
 namespace App\Jobs;
 
 use App\Mail\ForumAccountEmail;
-use App\Models\ForumUser;
-use App\Models\Site;
+use App\Models\{ForumUser, Site};
 use App\Support\Mail\SiteSender;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
 use Illuminate\Support\Facades\Mail;
 
 /**

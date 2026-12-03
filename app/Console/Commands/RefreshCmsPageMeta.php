@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Models\CmsPage;
-use App\Models\Site;
+use App\Models\{CmsPage, Site};
 use App\Support\LegalPageContent;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
