@@ -23,6 +23,20 @@ class ScheduleSendHistoryResource extends JsonResource
             'site_name'         => $this->whenLoaded('site', fn () => $this->site?->name),
             'audience'          => $this->audience,
             'audience_label'    => EmailSchedule::AUDIENCE_LABELS[$this->audience] ?? $this->audience,
+
+            /*
+             * The tags the recipient carries RIGHT NOW — id, name and slug
+             * only, attached per page by
+             * {@see \App\Models\ScheduleSendHistory::attachRecipientTags()}.
+             *
+             * Not ReceiverTagResource: that one reports how many addresses
+             * carry each tag, which this screen neither needs nor has loaded,
+             * and would publish as three zeroes.
+             *
+             * Always an array. Empty means the recipient carries no tag, or is
+             * a newsletter subscriber, which is not taggable at all.
+             */
+            'tags'              => $this->resource->getAttribute('recipient_tags') ?? [],
             'email'             => $this->email,
             'template'          => $this->template,
             'provider'          => $this->provider,

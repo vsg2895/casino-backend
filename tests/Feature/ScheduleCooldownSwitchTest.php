@@ -248,13 +248,21 @@ class ScheduleCooldownSwitchTest extends TestCase
         $schedule = $this->schedule($site, EmailSchedule::AUDIENCE_NEWSLETTERS, ['ignore_cooldown' => true]);
         Newsletter::create(['site_id' => $site->id, 'email' => 'sub@example.com']);
 
-        PromotionEmailHistory::create([
-            'site_id'    => $site->id,
-            'email'      => 'sub@example.com',
-            'status'     => PromotionEmailHistory::STATUS_SUCCESS,
-            'sent_date'  => now()->toDateString(),
-            'created_at' => now()->subHour(),
-        ]);
+        /*
+         * Written through the production path, not Eloquent::create().
+         *
+         * `sent_date` is a DATE column and the dedup matches it against the
+         * two calendar days its window spans. recordAttempts() writes the bare
+         * 'Y-m-d' the campaign writes; create() goes through the model's
+         * `date` cast, which on SQLite stores '…-06 00:00:00' and no longer
+         * equals '…-06'. The row then exists and the dedup still misses it —
+         * a test-only miss, since MySQL's DATE column truncates either way,
+         * but one that reads exactly like "the dedup is broken".
+         */
+        PromotionEmailHistory::recordAttempts(
+            (int) $site->id,
+            ['sub@example.com' => PromotionEmailHistory::STATUS_SUCCESS],
+        );
 
         // The promotion stream's own record, shared with the after-verification
         // offer. It is not the schedule's cooldown and is not switched off with

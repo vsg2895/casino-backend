@@ -9,10 +9,7 @@ use App\Mail\Contracts\SenderOverridable;
 use App\Support\Mail\CustomEmailContent;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
-use Illuminate\Mail\Mailables\Address;
-use Illuminate\Mail\Mailables\Content;
-use Illuminate\Mail\Mailables\Envelope;
-use Illuminate\Mail\Mailables\Headers;
+use Illuminate\Mail\Mailables\{Envelope, Content, Address, Headers};
 use Illuminate\Queue\SerializesModels;
 
 /**

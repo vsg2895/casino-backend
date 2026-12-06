@@ -7,8 +7,7 @@ namespace App\Models;
 use App\Support\Mail\CustomEmailContent;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\{BelongsToMany, BelongsTo};
 
 /**
  * An admin-defined scheduled promotion campaign: a site's promotion email, sent

@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 /**
  * One address's outcome for one scheduled send — the Schedule tab of Email
@@ -133,6 +134,221 @@ class ScheduleSendHistory extends Model
             ->distinct()
             ->pluck('email')
             ->all();
+    }
+
+    /**
+     * The TAGGABLE audiences, as audience key => `receiver_taggables` morph key.
+     *
+     * Derived from {@see EmailSchedule::modelForAudience()} rather than written
+     * out, so a fourth list is one entry in that match and nothing here: the
+     * audience already knows its model and the model already knows its morph
+     * key. `newsletters` resolves to null and is therefore absent — subscribers
+     * belong to a site and are not taggable at all.
+     *
+     * @return array<string, string>
+     */
+    public static function taggableAudiences(): array
+    {
+        $map = [];
+
+        foreach (EmailSchedule::AUDIENCES as $audience) {
+            $model = EmailSchedule::modelForAudience($audience);
+
+            if ($model !== null) {
+                $map[$audience] = (new $model())->getMorphClass();
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Narrow the history to the rows whose RECIPIENT carries one of these tags,
+     * optionally plus the rows whose recipient carries none.
+     *
+     * The same sentence the three list screens and the schedule form already
+     * read — any of these tags, OR'd with "No tags", and an empty selection is
+     * not a filter — so an operator who filters a campaign by `black-friday`
+     * can ask this screen what that campaign actually did. The semantics are
+     * deliberately identical to {@see \App\Models\Concerns\HasReceiverTags::scopeInTagSelection()};
+     * only the shape of the question differs, because a history row is not
+     * itself taggable.
+     *
+     * TAGS ARE RESOLVED LIVE, NOT SNAPSHOTTED. Everything else a row reports is
+     * frozen at send time (`schedule_name`, `credential_label`, `template`),
+     * but a tag is not: this reads `receiver_taggables` as it stands now,
+     * through `recipient_id`. So an address untagged after the send reads as
+     * untagged here, and a DELETED address — whose links are cascaded away by
+     * HasReceiverTags — reads as untagged too. That is the deliberate trade:
+     * a live join answers for the whole existing history, where a snapshot
+     * column could only ever answer for rows written after it was added.
+     *
+     * Per audience rather than one CASE over the morph key, so each branch is
+     * an index-only probe of `receiver_taggables_lookup_idx`
+     * (taggable_type, taggable_id, receiver_tag_id).
+     *
+     * @param  Builder<ScheduleSendHistory>  $query
+     * @param  list<int>  $tagIds
+     * @return Builder<ScheduleSendHistory>
+     */
+    public function scopeInRecipientTagSelection(Builder $query, array $tagIds, bool $includeUntagged = false): Builder
+    {
+        $tagIds = array_values(array_unique(array_filter(array_map('intval', $tagIds))));
+
+        if ($tagIds === [] && ! $includeUntagged) {
+            return $query;
+        }
+
+        return $query->where(function (Builder $outer) use ($tagIds, $includeUntagged): void {
+            if ($tagIds !== []) {
+                $outer->orWhere(static fn (Builder $q) => self::whereRecipientTagged($q, $tagIds));
+            }
+
+            if ($includeUntagged) {
+                $outer->orWhere(static fn (Builder $q) => self::whereRecipientUntagged($q));
+            }
+        });
+    }
+
+    /**
+     * "Its recipient carries one of these tags", as an OR over the taggable
+     * audiences. A newsletter row matches no branch and is therefore excluded,
+     * which is correct: it was never offered a tag to carry.
+     *
+     * @param  Builder<ScheduleSendHistory>  $query
+     * @param  list<int>  $tagIds
+     */
+    private static function whereRecipientTagged(Builder $query, array $tagIds): void
+    {
+        foreach (self::taggableAudiences() as $audience => $morphKey) {
+            $query->orWhere(static function (Builder $q) use ($audience, $morphKey, $tagIds): void {
+                $q->where('audience', $audience)
+                    ->whereExists(self::tagLinkExists($morphKey, $tagIds));
+            });
+        }
+    }
+
+    /**
+     * "Its recipient carries no tag at all."
+     *
+     * Three things read as untagged and all three are honest: an address on a
+     * taggable list with no link, a NEWSLETTER row (never taggable — hence the
+     * last branch, which also catches an audience this version does not know),
+     * and a row whose `recipient_id` is null or whose address has since been
+     * deleted, because in both cases no link exists to find.
+     *
+     * @param  Builder<ScheduleSendHistory>  $query
+     */
+    private static function whereRecipientUntagged(Builder $query): void
+    {
+        $map = self::taggableAudiences();
+
+        foreach ($map as $audience => $morphKey) {
+            $query->orWhere(static function (Builder $q) use ($audience, $morphKey): void {
+                $q->where('audience', $audience)
+                    ->whereNotExists(self::tagLinkExists($morphKey, null));
+            });
+        }
+
+        $query->orWhereNotIn('audience', array_keys($map));
+    }
+
+    /**
+     * One correlated subquery over `receiver_taggables`, correlated on
+     * `recipient_id`. `$tagIds` null means ANY link — so "has one of these
+     * tags" and "has no tag" can never disagree about what a link is.
+     *
+     * @param  list<int>|null  $tagIds
+     * @return \Closure(\Illuminate\Database\Query\Builder): void
+     */
+    private static function tagLinkExists(string $morphKey, ?array $tagIds): \Closure
+    {
+        return static function (QueryBuilder $sub) use ($morphKey, $tagIds): void {
+            $sub->selectRaw('1')
+                ->from('receiver_taggables')
+                ->whereColumn('receiver_taggables.taggable_id', 'schedule_send_histories.recipient_id')
+                ->where('receiver_taggables.taggable_type', $morphKey);
+
+            if ($tagIds !== null) {
+                $sub->whereIn('receiver_taggables.receiver_tag_id', $tagIds);
+            }
+        };
+    }
+
+    /**
+     * Resolve each row's recipient tags for display, in ONE query per page.
+     *
+     * Set as a plain `recipient_tags` attribute rather than through a relation:
+     * `recipient_id` points into one of three tables chosen by `audience`, and
+     * there is no Eloquent relation that can follow a key whose target table is
+     * another column. One grouped query per page beats twenty.
+     *
+     * Live, with the caveat spelled out on {@see scopeInRecipientTagSelection()}
+     * — and consistent with it, so the Tags column always shows exactly what
+     * the Tags filter matched on.
+     *
+     * @param  iterable<ScheduleSendHistory>  $rows
+     */
+    public static function attachRecipientTags(iterable $rows): void
+    {
+        $map = self::taggableAudiences();
+
+        /** @var array<string, list<int>> $byMorphKey */
+        $byMorphKey = [];
+        $targets = [];
+
+        foreach ($rows as $row) {
+            $morphKey = $map[(string) $row->audience] ?? null;
+            $recipientId = (int) ($row->recipient_id ?? 0);
+
+            // Newsletter rows, and rows a pre-`recipient_id` batch wrote, have
+            // nothing to look up. They are given an empty list rather than left
+            // without the attribute, so the Resource never has to guess.
+            $row->setAttribute('recipient_tags', []);
+
+            if ($morphKey === null || $recipientId === 0) {
+                continue;
+            }
+
+            $byMorphKey[$morphKey][] = $recipientId;
+            $targets[$morphKey . ':' . $recipientId][] = $row;
+        }
+
+        if ($byMorphKey === []) {
+            return;
+        }
+
+        $links = DB::table('receiver_taggables')
+            ->join('receiver_tags', 'receiver_tags.id', '=', 'receiver_taggables.receiver_tag_id')
+            ->select([
+                'receiver_taggables.taggable_type',
+                'receiver_taggables.taggable_id',
+                'receiver_tags.id as tag_id',
+                'receiver_tags.name as tag_name',
+                'receiver_tags.slug as tag_slug',
+            ])
+            ->where(static function ($q) use ($byMorphKey): void {
+                foreach ($byMorphKey as $morphKey => $ids) {
+                    $q->orWhere(static function ($branch) use ($morphKey, $ids): void {
+                        $branch->where('receiver_taggables.taggable_type', $morphKey)
+                            ->whereIn('receiver_taggables.taggable_id', array_values(array_unique($ids)));
+                    });
+                }
+            })
+            // Alphabetical, so two rows carrying the same tags read the same.
+            ->orderBy('receiver_tags.name')
+            ->get();
+
+        foreach ($links as $link) {
+            $key = $link->taggable_type . ':' . (int) $link->taggable_id;
+
+            foreach ($targets[$key] ?? [] as $row) {
+                $row->setAttribute('recipient_tags', [
+                    ...$row->getAttribute('recipient_tags'),
+                    ['id' => (int) $link->tag_id, 'name' => (string) $link->tag_name, 'slug' => (string) $link->tag_slug],
+                ]);
+            }
+        }
     }
 
     /**

@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\{Model, Builder};
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * One URL redirect for one site.
  *
- * Paths are normalised on write so matching is a plain string comparison in the
+ * Paths are normalized on write so matching is a plain string comparison in the
  * front end. Without that, "/old", "/old/" and "/OLD" would be three different
  * rules for one URL and only one of them would ever fire.
  */

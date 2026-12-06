@@ -10,6 +10,7 @@ use App\Models\ReceiverTag;
 use App\Models\ScheduleSendHistory;
 use App\Models\SendgridReceiver;
 use App\Models\Site;
+use App\Models\Unsubscribe;
 use App\Models\WarmupEmail;
 use App\Services\ScheduleRecipientService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -313,12 +314,19 @@ class ReceiverTagAudienceTest extends TestCase
         $this->receiver('gone@example.test')->tags()->attach($vip->id);
         $this->receiver('here@example.test')->tags()->attach($vip->id);
 
-        DB::table('unsubscribes')->insert([
-            'site_id'    => $site->id,
-            'email'      => 'gone@example.test',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        /*
+         * Through the model, not a hand-built insert: `type` and
+         * `unsubscribed_at` are both NOT NULL, and a raw insert here went on
+         * missing them until the schema rejected it. Unsubscribe::record() is
+         * what the unsubscribe endpoints call, so this fixture cannot drift
+         * from the row a real opt-out writes.
+         *
+         * The stream is arbitrary on purpose: ScheduleRecipientService::excludeOptedOut()
+         * is deliberately NOT scoped to a type — opting out of one stream stops
+         * them all — and picking the promotion stream here is simply the one
+         * this schedule sends.
+         */
+        Unsubscribe::record($site->id, 'gone@example.test', Unsubscribe::TYPE_PROMOTION);
 
         $schedule = $this->schedule($site, EmailSchedule::AUDIENCE_MAILGUN_RECEIVERS);
         $schedule->tags()->sync([$vip->id]);
@@ -429,19 +437,29 @@ class ReceiverTagAudienceTest extends TestCase
         $this->assertSame(0, DB::table('receiver_taggables')->count());
     }
 
-    public function test_a_soft_deleted_receiver_keeps_its_tags_and_a_forced_one_does_not(): void
+    public function test_deleting_a_receiver_takes_its_tag_links_with_it(): void
     {
+        /*
+         * This test used to assert the opposite for a SOFT delete — links kept
+         * until forceDelete(), so restoring a row restored it whole. The
+         * receiver lists stopped soft-deleting on 2026-12-06
+         * (`drop_soft_deletes_from_receiver_lists`), so there is no recoverable
+         * state left for a link to survive into, and delete() is now final.
+         *
+         * HasReceiverTags still BRANCHES on the SoftDeletes trait and binds
+         * `forceDeleted` instead when it is present. The branch is dead today
+         * and deliberately kept, so a list that ever gains soft deletes back
+         * cannot lose its tags on a recoverable delete — which is why this
+         * test now pins the live half of it rather than being deleted.
+         */
         $tag = ReceiverTag::findOrCreateNamed('VIP');
-        $receiver = $this->receiver('soft@example.test');
+        $receiver = $this->receiver('gone@example.test');
         $receiver->tags()->attach($tag->id);
 
         $receiver->delete();
 
-        // Still there: restoring the row must restore it whole.
-        $this->assertSame(1, DB::table('receiver_taggables')->count());
-
-        $receiver->forceDelete();
-
+        // No foreign key can do this — the link points at three tables.
+        $this->assertSame(0, MailgunReceiver::count());
         $this->assertSame(0, DB::table('receiver_taggables')->count());
     }
 }

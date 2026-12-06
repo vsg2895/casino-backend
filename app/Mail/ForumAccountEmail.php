@@ -10,9 +10,7 @@ use App\Services\Mail\Transport\SendgridClickTrackingClient;
 use App\Models\Site;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
-use Illuminate\Mail\Mailables\Content;
-use Illuminate\Mail\Mailables\Envelope;
-use Illuminate\Mail\Mailables\Headers;
+use Illuminate\Mail\Mailables\{Content, Headers, Envelope};
 use Illuminate\Queue\SerializesModels;
 
 /**

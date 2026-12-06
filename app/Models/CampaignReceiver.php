@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use App\Models\Concerns\HasReceiverTags;
-use App\Models\Concerns\HasUnsubscribeToken;
+use App\Models\Concerns\{HasReceiverTags, HasUnsubscribeToken};
 use App\Models\Contracts\TokenAddressable;
 use App\Support\Mail\ReceiverSource;
 use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\{Model, Builder};
 use Illuminate\Database\Eloquent\Casts\Attribute;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 
 /**

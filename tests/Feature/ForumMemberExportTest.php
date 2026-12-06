@@ -120,7 +120,11 @@ class ForumMemberExportTest extends TestCase
         $this->assertStringContainsString('Vladimir,vladimir@example.test,user,active', $csv);
         // UTC, in a shape a spreadsheet sorts. The screen renders local time;
         // a file does not know who will open it.
-        $this->assertStringContainsString('2026-10-21 09:31,2026-10-21 09:27,2026-12-01 18:04', $csv);
+        //
+        // Quoted because fputcsv() encloses any field containing a space —
+        // the headings "Confirmed at (UTC)" and the rest are quoted for the
+        // same reason. Still valid CSV, and every spreadsheet unquotes it.
+        $this->assertStringContainsString('"2026-10-21 09:31","2026-10-21 09:27","2026-12-01 18:04"', $csv);
         $this->assertStringContainsString('7,9', $csv);
     }
 

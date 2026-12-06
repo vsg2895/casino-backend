@@ -26,6 +26,17 @@
     // visibility flag: an empty field IS the off switch, which keeps the settings
     // modal to one control per block.
     $has = fn (string $key): bool => trim((string) ($t[$key] ?? '')) !== '';
+
+    // THE GAP UNDER THE BANNER. The hero image is the one block that ends
+    // flush — `padding:0`, deliberately, so the banner meets the card edges —
+    // and everything below it leans on the disclaimer's 30px top padding for
+    // separation. Clear the disclaimer and the footer text starts hard against
+    // the image, so whichever block renders first carries the gap instead.
+    // Nothing moves while the disclaimer has content.
+    $footerLead    = ($has('hero_image_url') && ! $has('disclaimer_text')) ? '24px' : '0';
+    $footerTextTop = $footerLead;
+    $addressTop    = $has('footer_text') ? '0' : $footerLead;
+    $copyrightTop  = ($has('footer_text') || $has('postal_address') || $has('contact_email')) ? '0' : $footerLead;
 @endphp
 
 @if ($has('preheader'))
@@ -156,7 +167,7 @@
                             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="{{ $block }}">
                                 <tbody>
                                 <tr>
-                                    <td align="center" style="padding:0 20px 8px; text-align:center; font-family:{{ $face }}; font-size:11px; line-height:1.5; color:{{ $t['muted_text_color'] }};">{!! $t['footer_text'] !!}</td>
+                                    <td align="center" style="padding:{{ $footerTextTop }} 20px 8px; text-align:center; font-family:{{ $face }}; font-size:11px; line-height:1.5; color:{{ $t['muted_text_color'] }};">{!! $t['footer_text'] !!}</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -173,12 +184,12 @@
                                 <tbody>
                                 @if ($has('postal_address') || $has('contact_email'))
                                     <tr>
-                                        <td align="center" style="padding:0 20px 4px; text-align:center; font-family:{{ $face }}; font-size:11px; line-height:1.5; color:{{ $t['muted_text_color'] }};">{{ $t['postal_address'] }}@if ($has('postal_address') && $has('contact_email')) &nbsp;·&nbsp; @endif @if ($has('contact_email'))<a href="mailto:{{ $t['contact_email'] }}" style="color:{{ $t['accent_color'] }}; text-decoration:underline;">{{ $t['contact_email'] }}</a>@endif</td>
+                                        <td align="center" style="padding:{{ $addressTop }} 20px 4px; text-align:center; font-family:{{ $face }}; font-size:11px; line-height:1.5; color:{{ $t['muted_text_color'] }};">{{ $t['postal_address'] }}@if ($has('postal_address') && $has('contact_email')) &nbsp;·&nbsp; @endif @if ($has('contact_email'))<a href="mailto:{{ $t['contact_email'] }}" style="color:{{ $t['accent_color'] }}; text-decoration:underline;">{{ $t['contact_email'] }}</a>@endif</td>
                                     </tr>
                                 @endif
                                 @if ($has('copyright_text'))
                                     <tr>
-                                        <td align="center" style="padding:0 20px 8px; text-align:center; font-family:{{ $face }}; font-size:11px; line-height:1.5; color:{{ $t['muted_text_color'] }};">{{ $t['copyright_text'] }}</td>
+                                        <td align="center" style="padding:{{ $copyrightTop }} 20px 8px; text-align:center; font-family:{{ $face }}; font-size:11px; line-height:1.5; color:{{ $t['muted_text_color'] }};">{{ $t['copyright_text'] }}</td>
                                     </tr>
                                 @endif
                                 </tbody>

@@ -8,8 +8,7 @@ use App\Mail\Concerns\HasSenderOverride;
 use App\Mail\Contracts\SenderOverridable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
-use Illuminate\Mail\Mailables\Content;
-use Illuminate\Mail\Mailables\Envelope;
+use Illuminate\Mail\Mailables\{Content, Envelope};
 use Illuminate\Queue\SerializesModels;
 
 /**

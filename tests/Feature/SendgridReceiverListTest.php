@@ -269,7 +269,9 @@ class SendgridReceiverListTest extends TestCase
 
         $this->artisan('mailgun:delete-receivers', ['--list' => 'sendgrid', '--force' => true])->assertSuccessful();
 
-        $this->assertSame(0, SendgridReceiver::withTrashed()->count());
+        // Plain count(): the receiver lists stopped soft-deleting on 2026-12-06,
+        // so "gone" means gone and there is no trashed state to include.
+        $this->assertSame(0, SendgridReceiver::count());
         $this->assertSame(1, MailgunReceiver::count());
 
         $this->artisan('mailgun:delete-receivers', ['--list' => 'brevo', '--force' => true])->assertFailed();

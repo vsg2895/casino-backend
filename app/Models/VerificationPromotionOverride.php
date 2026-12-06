@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * One site's image + link overrides for the post-verification promotion.
  *
  * Deliberately NARROW. The promotion is one global template shared by every
- * site — subject, copy, colours, delay and transport all live on
+ * site — subject, copy, colors, delay and transport all live on
  * {@see VerificationPromotionEmail} and stay there. This model may only change
  * the hero image and where the links point, which is why it has no text column
  * of any kind: the request was explicitly that titles and copy stay as they

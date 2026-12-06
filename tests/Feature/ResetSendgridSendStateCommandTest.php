@@ -165,6 +165,9 @@ class ResetSendgridSendStateCommandTest extends TestCase
 
         $this->artisan('sendgrid:reset --force')->assertSuccessful();
 
-        $this->assertSame(1, SendgridReceiver::withTrashed()->count());
+        // Plain count(): the receiver lists stopped soft-deleting on 2026-12-06
+        // (`drop_soft_deletes_from_receiver_lists`), so there is no trashed
+        // state left to include — a surviving row is simply a row.
+        $this->assertSame(1, SendgridReceiver::count());
     }
 }

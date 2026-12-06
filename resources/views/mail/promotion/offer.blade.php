@@ -43,6 +43,17 @@
     //         rather than a guard (the link behind a button or image).
     $show = fn (string $key): bool => ($visible[$key] ?? true) && ! empty($t[$key]);
     $val  = fn (string $key): string => ($visible[$key] ?? true) ? (string) ($t[$key] ?? '') : '';
+
+    // THE GAP UNDER THE BANNER. The hero image is the one block that ends
+    // flush — `padding:0`, deliberately, so the banner meets the card edges —
+    // and everything below it leans on the disclaimer's 30px top padding for
+    // separation. Switch the disclaimer off and the footer text starts hard
+    // against the image, so whichever block renders first carries the gap
+    // instead. Nothing moves while the disclaimer is on.
+    $showIdentity = $show('postal_address') || $show('contact_email') || $show('copyright_text');
+    $leadsFooter  = $show('hero_image_url') && ! $show('disclaimer_text');
+    $identityTop  = $leadsFooter ? '24px' : '0';
+    $unsubTop     = ($leadsFooter && ! $showIdentity) ? '24px' : '10px';
 @endphp
 <body style="margin:0; padding:0; background-color:#f1f1f1; font-family:{{ $face }}; -webkit-font-smoothing:antialiased;">
 
@@ -161,11 +172,11 @@
 
                         {{-- Footer identity — postal address · monitored contact, then
                              the copyright line. Each hideable, each keeping its text. --}}
-                        @if ($show('postal_address') || $show('contact_email') || $show('copyright_text'))
+                        @if ($showIdentity)
                             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="{{ $block }}">
                                 <tbody>
                                 <tr>
-                                    <td align="center" style="padding:0 20px 8px; text-align:center; font-family:{{ $face }};">
+                                    <td align="center" style="padding:{{ $identityTop }} 20px 8px; text-align:center; font-family:{{ $face }};">
                             @if ($show('postal_address') || $show('contact_email'))
                                 @php $addressLine = implode(', ', array_filter([$siteName, $t['postal_address'] ?? ''])); @endphp
                                 <p style="margin:0; font-size:11px; line-height:1.5; color:{{ $mutedColor }};">{{ $addressLine }}@if ($show('contact_email')) &nbsp;·&nbsp; <a href="mailto:{{ $t['contact_email'] }}" style="color:{{ $accent }}; text-decoration:underline;">{{ $t['contact_email'] }}</a>@endif</p>
@@ -184,7 +195,7 @@
                         <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="{{ $block }}">
                             <tbody>
                             <tr>
-                                <td align="center" style="padding:10px 20px 30px; text-align:center; font-family:{{ $face }}; font-size:12px; line-height:1.5; color:{{ $mutedColor }};">
+                                <td align="center" style="padding:{{ $unsubTop }} 20px 30px; text-align:center; font-family:{{ $face }}; font-size:12px; line-height:1.5; color:{{ $mutedColor }};">
                                     <a href="{{ $unsubscribeUrl }}" style="color:{{ $accent }}; text-decoration:underline;">{{ $t['unsubscribe_label'] }}</a>
                                 </td>
                             </tr>

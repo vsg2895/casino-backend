@@ -589,7 +589,10 @@ class SpecialOfferVisitTrackingTest extends TestCase
      */
     private function seedOpenCounts(SpecialOffer $offer): array
     {
-        $make = function (string $ip, int $opens): void {
+        // `use ($offer)`: $this is bound automatically, a plain variable is not,
+        // and without it every test that seeds through here dies on an
+        // undefined $offer before it reaches its own assertion.
+        $make = function (string $ip, int $opens) use ($offer): void {
             // Written directly rather than tracked: the dedup window would
             // need 30 simulated minutes per open, and what is under test is
             // the threshold, not the recorder.

@@ -137,7 +137,10 @@ class PerfumeStorefrontTest extends TestCase
 
         $this->getJson("/api/perfume/public/categories/{$men->slug}", self::HEADERS)
             ->assertJsonPath('data.products.0.slug', 'dior-sauvage')
-            ->assertJsonPath('data.products.0.price', 95.0)            // still the cheapest, as for bottles
+            // 95, not 95.0: `price` is cast to float, and json_encode writes a
+            // float with no fraction as an integer, so that is what the
+            // storefront receives and what assertJsonPath compares against.
+            ->assertJsonPath('data.products.0.price', 95)              // still the cheapest, as for bottles
             ->assertJsonPath('data.products.0.meta', 'Eau de toilette · 50 ml')
             ->assertJsonPath('data.products.0.in_stock', true)         // the 100 ml holds 4
             ->assertJsonPath('data.products.0.default_variant_label', '50 ml');
@@ -146,7 +149,7 @@ class PerfumeStorefrontTest extends TestCase
         $hundred->update(['is_sample' => false]);
 
         $this->getJson("/api/perfume/public/categories/{$men->slug}", self::HEADERS)
-            ->assertJsonPath('data.products.0.price', 130.0)
+            ->assertJsonPath('data.products.0.price', 130)
             ->assertJsonPath('data.products.0.meta', 'Eau de toilette · 100 ml');
     }
 

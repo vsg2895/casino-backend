@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\{Model, Builder};
+use Illuminate\Database\Eloquent\Relations\{BelongsTo, HasMany};
 use Illuminate\Support\Str;
 
 /**
@@ -15,7 +13,7 @@ use Illuminate\Support\Str;
  *
  * Carries the counters the forum index renders. Nothing reading this model for
  * the index may touch `forum_posts` — that is the performance contract the
- * whole denormalisation exists to keep.
+ * whole normalisation exists to keep.
  */
 class ForumCategory extends Model
 {

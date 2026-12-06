@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Http\Controllers\Concerns\FiltersByReceiverTags;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\ScheduleSendHistoryResource;
 use App\Models\EmailSchedule;
@@ -25,6 +26,15 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
  */
 class ScheduleSendHistoryController extends Controller
 {
+    /*
+     * For tagIdsFromRequest() only — the SAME `?tag_ids[]=` / `?tag_ids=1,2`
+     * parser the three list screens use, so one URL cannot describe two
+     * different selections. applyTagFilter() is not used here: a history row is
+     * not taggable, so the narrowing goes through
+     * ScheduleSendHistory::scopeInRecipientTagSelection() instead.
+     */
+    use FiltersByReceiverTags;
+
     private const int DEFAULT_PER_PAGE = 50;
 
     private const int MAX_PER_PAGE = 200;
@@ -33,14 +43,19 @@ class ScheduleSendHistoryController extends Controller
     {
         $perPage = min(max($request->integer('per_page') ?: self::DEFAULT_PER_PAGE, 1), self::MAX_PER_PAGE);
 
-        return ScheduleSendHistoryResource::collection(
-            $this->filtered($request)
-                ->with('site:id,name')
-                ->orderByDesc('sent_at')
-                ->orderByDesc('id')
-                ->simplePaginate($perPage)
-                ->withQueryString(),
-        );
+        $page = $this->filtered($request)
+            ->with('site:id,name')
+            ->orderByDesc('sent_at')
+            ->orderByDesc('id')
+            ->simplePaginate($perPage)
+            ->withQueryString();
+
+        // One query for the whole page. Must run on the paginated rows, never
+        // on the builder, or a filtered 50-row page would resolve tags for the
+        // entire history.
+        ScheduleSendHistory::attachRecipientTags($page->getCollection());
+
+        return ScheduleSendHistoryResource::collection($page);
     }
 
     public function count(Request $request): JsonResponse
@@ -105,7 +120,14 @@ class ScheduleSendHistoryController extends Controller
                 DayWindow::endUtc($this->day($request->query('to')), $tz),
                 fn (Builder $q, $to) => $q->where('sent_at', '<=', $to),
             )
-            ->when($this->searchTerm($request), fn (Builder $q, string $term) => $q->where('email', 'like', $term . '%'));
+            ->when($this->searchTerm($request), fn (Builder $q, string $term) => $q->where('email', 'like', $term . '%'))
+            /*
+             * The recipient's tags — any of them, OR'd with "No tags", and
+             * nothing selected is not a filter. Applied here rather than in
+             * index() so the COUNT badge and the listing can never disagree
+             * about it, which is the contract this whole class is built on.
+             */
+            ->inRecipientTagSelection($this->tagIdsFromRequest($request), $request->boolean('untagged'));
     }
 
     /** @param  list<string>  $allowed */

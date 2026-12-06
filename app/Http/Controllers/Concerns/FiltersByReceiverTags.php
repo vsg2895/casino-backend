@@ -14,6 +14,12 @@ use Illuminate\Http\Request;
  * both Custom Receivers lists ({@see \App\Http\Controllers\Api\Admin\ReceiverListController})
  * and warmup ({@see \App\Http\Controllers\Api\Admin\WarmupEmailController}).
  *
+ * Email History → Schedules
+ * ({@see \App\Http\Controllers\Api\Admin\ScheduleSendHistoryController}) uses
+ * {@see tagIdsFromRequest()} alone, for exactly the reason below, and then
+ * narrows with {@see \App\Models\ScheduleSendHistory::scopeInRecipientTagSelection()}:
+ * a history row is not taggable itself, it points at an address that is.
+ *
  * It exists as one trait rather than a copy per controller because these
  * screens are where an operator CHECKS a selection before pointing a schedule
  * at it. Two parsers that disagreed about, say, a comma-separated list would
