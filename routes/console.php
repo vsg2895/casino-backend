@@ -76,7 +76,7 @@ Schedule::command('promotions:dispatch-verification')
 // until an editor approves it. It is indexable when it clears NewsIndexGate.
 if (config('news.scheduled')) {
     Schedule::command('news:scrape')->hourlyAt(7)->withoutOverlapping(50);
-    Schedule::command('news:rewrite --limit=10')->hourlyAt(17)->withoutOverlapping(50);
+    Schedule::command('news:rewrite --limit=30')->hourlyAt(17)->withoutOverlapping(50);
 }
 
 // Provision upcoming monthly partitions for the promotion history table.

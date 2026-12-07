@@ -45,11 +45,20 @@ class PerfumeWelcomeEmail extends Mailable
         );
     }
 
-    /** RFC 8058 one-click unsubscribe, so Gmail and Apple show their native button. */
+    /**
+     * RFC 8058 one-click unsubscribe, so Gmail and Apple show their native
+     * button — and so pressing it actually works.
+     *
+     * It points at {@see oneClickUrl()}, NOT at the page the body links to.
+     * The header promises an endpoint that accepts a POST; the page is a
+     * Next.js page, which answers 405 to one. Advertising one-click and then
+     * refusing it is worse than not advertising it: the provider counts the
+     * failure against the sender, and the reader is left with the spam button.
+     */
     public function headers(): Headers
     {
         return new Headers(text: [
-            'List-Unsubscribe'      => '<' . $this->unsubscribeUrl() . '>',
+            'List-Unsubscribe'      => '<' . $this->oneClickUrl() . '>',
             'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click',
         ]);
     }
@@ -72,8 +81,29 @@ class PerfumeWelcomeEmail extends Mailable
         );
     }
 
+    /** The page a reader clicks: it asks before it acts. */
     private function unsubscribeUrl(): string
     {
-        return rtrim((string) config('perfume.site_url'), '/') . '/unsubscribe/' . $this->subscriber->token;
+        return $this->siteUrl() . '/unsubscribe/' . $this->subscriber->token;
+    }
+
+    /**
+     * The machine door, on the shop's own domain.
+     *
+     * A thin storefront route handler (`src/app/api/unsubscribe/[token]`)
+     * passes it through to the keyless `POST /api/perfume/unsubscribe/{token}`.
+     * The hop exists so the header names bigglowday.com: a message asking
+     * someone to trust it should not point its unsubscribe at an API host
+     * they have never heard of. Nothing about the opt-out moves — same token,
+     * same controller, same row.
+     */
+    private function oneClickUrl(): string
+    {
+        return $this->siteUrl() . '/api/unsubscribe/' . $this->subscriber->token;
+    }
+
+    private function siteUrl(): string
+    {
+        return rtrim((string) config('perfume.site_url'), '/');
     }
 }

@@ -53,9 +53,10 @@ class NewsScrapeTest extends TestCase
             'news.site_slug' => 'winpalack',
             'news.delay_seconds' => 0,
             // The fixture's items are fixed September dates, so the age limit
-            // and the daily pruning are off here and tested on their own below.
+            // and the retention window are off here and tested on their own
+            // below.
             'news.max_age_hours' => 0,
-            'news.prune_oldest_day' => false,
+            'news.prune_older_than_days' => 0,
             'news.sources' => [[
                 'key'     => 'fixture',
                 'name'    => 'Fixture Feed',
@@ -362,48 +363,72 @@ class NewsScrapeTest extends TestCase
         return $article;
     }
 
-    public function test_a_run_that_brings_in_news_deletes_the_oldest_day_and_its_covers(): void
+    /**
+     * THE WINDOW IS AN AGE, NOT A DAY'S WALK. Until 2026-12-07 a run deleted
+     * the site's oldest calendar day and stopped, so a site with two months of
+     * news needed two months of runs to reach a three-day window. Every day
+     * past the cutoff now goes in the same run — which is what this asserts
+     * with two separate doomed days, and what the old rule could not do.
+     */
+    public function test_a_run_that_brings_in_news_deletes_everything_past_the_window(): void
     {
         $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
-        config(['news.prune_oldest_day' => true]);
+        config(['news.prune_older_than_days' => 3]);
+        // Past the cutoff, which is midnight on 2026-09-20.
         $this->oldNews('sep11-a', '2026-09-11 08:00:00');
         $this->oldNews('sep11-b', '2026-09-11 22:00:00');
         $this->oldNews('sep12', '2026-09-12 09:00:00');
+        $this->oldNews('sep19', '2026-09-19 23:59:00');
+        // Three days back: inside the window, and the boundary case.
+        $this->oldNews('sep20', '2026-09-20 00:30:00');
         $this->fakeFeed();
 
         $totals = app(NewsScrapeService::class)->run();
 
-        $this->assertSame(2, $totals['pruned']);
-        $this->assertNull(Article::where('slug', 'sep11-a')->first());
-        $this->assertNull(Article::where('slug', 'sep11-b')->first());
-        Storage::disk('public')->assertMissing('news/sep11-a.svg');
-        Storage::disk('public')->assertMissing('news/sep11-b.svg');
-        // The next day survives, and so does everything this run brought in.
-        $this->assertNotNull(Article::where('slug', 'sep12')->first());
-        $this->assertSame(3 + 1, Article::count());
+        $this->assertSame(4, $totals['pruned']);
+
+        foreach (['sep11-a', 'sep11-b', 'sep12', 'sep19'] as $slug) {
+            $this->assertNull(Article::where('slug', $slug)->first(), $slug . ' is past the window');
+            Storage::disk('public')->assertMissing("news/{$slug}.svg");
+        }
+
+        // The window's own day survives with its cover, and so does everything
+        // this run brought in.
+        $this->assertNotNull(Article::where('slug', 'sep20')->first());
+        Storage::disk('public')->assertExists('news/sep20.svg');
+        $this->assertSame(1 + 3, Article::count());
     }
 
-    /** With the hourly schedule on, a second run the same day must not take another day. */
-    public function test_only_one_day_is_deleted_per_day(): void
+    /**
+     * The "once per day" guard the oldest-day rule needed is gone, and must
+     * stay gone: an age is idempotent, so a second run in the same hour finds
+     * nothing left past the cutoff and the window never walks further back.
+     */
+    public function test_an_earlier_run_the_same_day_does_not_stop_the_pruning(): void
     {
         $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
-        config(['news.prune_oldest_day' => true]);
+        config(['news.prune_older_than_days' => 3]);
         $this->oldNews('sep11', '2026-09-11 08:00:00');
-        $this->oldNews('sep12', '2026-09-12 09:00:00');
-        // Taken by an earlier run this morning.
+        // Taken by an earlier run this morning — what used to mute the prune.
         $this->oldNews('this-morning', '2026-09-23 06:00:00', '2026-09-23 07:07:00');
         $this->fakeFeed();
 
         $totals = app(NewsScrapeService::class)->run();
 
-        $this->assertSame(0, $totals['pruned']);
-        $this->assertNotNull(Article::where('slug', 'sep11')->first());
+        $this->assertSame(1, $totals['pruned']);
+        $this->assertNull(Article::where('slug', 'sep11')->first());
+        $this->assertNotNull(Article::where('slug', 'this-morning')->first());
     }
 
+    /**
+     * A fixed window makes this guard matter more, not less: without it a feed
+     * that has gone permanently 403 would empty the news section within the
+     * window while nobody was looking.
+     */
     public function test_a_run_with_nothing_new_deletes_nothing(): void
     {
         $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
-        config(['news.prune_oldest_day' => true]);
+        config(['news.prune_older_than_days' => 3]);
         $this->fakeFeed();
         app(NewsScrapeService::class)->run(prune: false);
         $this->oldNews('sep11', '2026-09-11 08:00:00');
@@ -415,10 +440,57 @@ class NewsScrapeTest extends TestCase
         $this->assertNotNull(Article::where('slug', 'sep11')->first());
     }
 
-    public function test_a_dry_run_reports_the_oldest_day_but_deletes_nothing(): void
+    /** Opt-in, and the default: a deploy must never start deleting news. */
+    public function test_a_window_of_zero_prunes_nothing(): void
     {
         $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
-        config(['news.prune_oldest_day' => true]);
+        config(['news.prune_older_than_days' => 0]);
+        $this->oldNews('sep11', '2026-09-11 08:00:00');
+        $this->fakeFeed();
+
+        $this->assertSame(0, app(NewsScrapeService::class)->run()['pruned']);
+        $this->assertNotNull(Article::where('slug', 'sep11')->first());
+    }
+
+    /** One day is the floor: today's news can never prune itself. */
+    public function test_a_window_of_one_day_keeps_today_and_yesterday(): void
+    {
+        $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
+        config(['news.prune_older_than_days' => 1]);
+        $this->oldNews('posted-today', '2026-09-23 06:00:00', '2026-09-23 06:00:00');
+        $this->oldNews('posted-yesterday', '2026-09-22 20:00:00');
+        $this->oldNews('posted-day-before', '2026-09-21 20:00:00');
+        $this->fakeFeed();
+
+        $totals = app(NewsScrapeService::class)->run();
+
+        $this->assertSame(1, $totals['pruned']);
+        $this->assertNull(Article::where('slug', 'posted-day-before')->first());
+        $this->assertNotNull(Article::where('slug', 'posted-today')->first());
+        $this->assertNotNull(Article::where('slug', 'posted-yesterday')->first());
+    }
+
+    /** A hand-written draft has nothing to age by, however old the row is. */
+    public function test_a_post_with_no_publish_date_is_never_pruned(): void
+    {
+        $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
+        config(['news.prune_older_than_days' => 3]);
+        Article::create([
+            'site_id' => $this->site->id, 'type' => Article::TYPE_NEWS,
+            'title'   => 'Undated', 'slug' => 'undated', 'body' => 'Body', 'active' => false,
+        ])->forceFill(['created_at' => '2026-01-01 00:00:00'])->save();
+        $this->fakeFeed();
+
+        $totals = app(NewsScrapeService::class)->run();
+
+        $this->assertSame(0, $totals['pruned']);
+        $this->assertNotNull(Article::where('slug', 'undated')->first());
+    }
+
+    public function test_a_dry_run_reports_what_the_window_drops_but_deletes_nothing(): void
+    {
+        $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
+        config(['news.prune_older_than_days' => 3]);
         $this->oldNews('sep11', '2026-09-11 08:00:00');
         $this->fakeFeed();
 

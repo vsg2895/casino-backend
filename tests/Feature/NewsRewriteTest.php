@@ -425,7 +425,8 @@ class NewsRewriteTest extends TestCase
 
         $pending = app(NewsRewriteService::class)->pending(10);
 
-        // Newest story first: the oldest day is the next one news:scrape deletes.
+        // Newest story first: the oldest drafts are the ones news:scrape's
+        // retention window deletes next.
         $this->assertSame([$newer->id, $older->id], $pending->modelKeys());
     }
 

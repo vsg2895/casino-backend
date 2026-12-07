@@ -152,10 +152,11 @@ class NewsRewriteService
     ) {}
 
     /**
-     * Drafts waiting for original copy, newest story first. `news:scrape`
-     * deletes the oldest day every day, so an oldest-first queue would spend
-     * the model on drafts about to be deleted while today's news waited; with
-     * a backlog, a `--limit` run now always covers the freshest stories.
+     * Drafts waiting for original copy, newest story first. With pruning on,
+     * `news:scrape` deletes everything past its retention window, so an
+     * oldest-first queue would spend the model on drafts about to be deleted
+     * while today's news waited; with a backlog, a `--limit` run now always
+     * covers the freshest stories.
      *
      * @return Collection<int, Article>
      */

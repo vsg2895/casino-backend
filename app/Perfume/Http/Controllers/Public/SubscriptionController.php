@@ -47,22 +47,52 @@ class SubscriptionController extends Controller
     }
 
     /**
-     * Opting out. POST only, and by token: a GET link is fetched by mail
-     * clients scanning the message, which would unsubscribe real people
-     * before they ever saw it.
+     * Opting out from the confirmation page. POST only, and by token: a GET
+     * link is fetched by mail clients scanning the message, which would
+     * unsubscribe real people before they ever saw it.
      */
     public function unsubscribe(Request $request): JsonResponse
     {
-        $token = (string) $request->input('token', '');
+        $this->optOut((string) $request->input('token', ''));
 
+        // The same answer for a good and an unknown token: this endpoint must
+        // not confirm whether a token exists.
+        return response()->json(['data' => ['unsubscribed' => true]]);
+    }
+
+    /**
+     * RFC 8058 one-click: the target of the List-Unsubscribe-Post header, so
+     * Gmail and Apple's native "Unsubscribe" button actually opts someone out.
+     *
+     * KEYLESS, and that is the point — a mailbox provider has no X-Perfume-Key
+     * and never will. The opaque token is the credential, exactly as on the
+     * casino side's `POST /api/v1/unsubscribe/{token}`, and the route is
+     * throttled because it is the one perfume endpoint anyone can reach.
+     *
+     * The token travels in the PATH: a one-click POST carries the fixed body
+     * `List-Unsubscribe=One-Click` and nothing of ours, so there is no field
+     * to read it from.
+     */
+    public function oneClick(string $token): JsonResponse
+    {
+        $this->optOut($token);
+
+        return response()->json(['data' => ['unsubscribed' => true]]);
+    }
+
+    /**
+     * The opt-out itself, shared by both doors so they can never drift.
+     *
+     * Already-inactive is a no-op rather than a re-stamp: `unsubscribed_at`
+     * records when someone LEFT, and a provider retrying its one-click POST
+     * must not move that date.
+     */
+    private function optOut(string $token): void
+    {
         $subscriber = $token === '' ? null : Subscriber::query()->where('token', $token)->first();
 
         if ($subscriber !== null && $subscriber->active) {
             $subscriber->update(['active' => false, 'unsubscribed_at' => now()]);
         }
-
-        // The same answer for a good and an unknown token: this endpoint must
-        // not confirm whether a token exists.
-        return response()->json(['data' => ['unsubscribed' => true]]);
     }
 }

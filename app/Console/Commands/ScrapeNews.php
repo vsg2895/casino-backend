@@ -16,9 +16,11 @@ use Illuminate\Console\Command;
  * only drafts with no body, so a re-run never re-bills items already written.
  * `--no-rewrite` stops after collecting; so does a missing GEMINI_API_KEY.
  *
- * Takes only the last day's items (`news.max_age_hours`), and the first run of
- * a day that brings any in deletes the site's oldest day of news, covers
- * included (`news.prune_oldest_day`) — a rolling window of recent news.
+ * Takes only the last day's items (`news.max_age_hours`), and any run that
+ * brings some in deletes every news post older than
+ * `news.prune_older_than_days` days, covers included — a rolling window of
+ * recent news. 0 (the default) keeps everything; `--no-prune` skips the
+ * deletion for one run.
  *
  *   php artisan news:scrape --dry-run
  *   php artisan news:scrape
@@ -30,7 +32,7 @@ class ScrapeNews extends Command
     protected $signature = 'news:scrape
                             {--dry-run : Fetch and parse, reporting what would change, without writing}
                             {--source= : Limit the run to one source key from config/news.php}
-                            {--no-prune : Keep the oldest day of news instead of deleting it}
+                            {--no-prune : Keep old news instead of deleting what is past the window}
                             {--no-rewrite : Only collect; leave the drafts for news:rewrite}';
 
     protected $description = 'Collect news facts from the configured RSS feeds as unpublished drafts, then rewrite them';

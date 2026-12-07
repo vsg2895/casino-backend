@@ -52,6 +52,20 @@ Route::prefix('public')->middleware('verify.perfume')->group(function (): void {
     Route::post('unsubscribe', [SubscriptionController::class, 'unsubscribe'])->middleware('throttle:30,1');
 });
 
+/*
+ * RFC 8058 one-click unsubscribe — OUTSIDE the public group, with no key.
+ *
+ * Target of the welcome email's List-Unsubscribe-Post header, reached through
+ * the storefront's own /api/unsubscribe/[token] route handler so the header
+ * advertises bigglowday.com rather than the API host. A mailbox provider
+ * sends no X-Perfume-Key and cannot be given one; the opaque token is the
+ * credential, which is why this is throttled and POST-only. The casino side's
+ * `POST /api/v1/unsubscribe/{token}` sits outside `verify.site` for exactly
+ * the same reason.
+ */
+Route::post('unsubscribe/{token}', [SubscriptionController::class, 'oneClick'])
+    ->middleware('throttle:60,1');
+
 Route::prefix('admin')->middleware('auth:sanctum')->group(function (): void {
     Route::get('settings', [Admin\SettingController::class, 'show']);
     Route::put('settings', [Admin\SettingController::class, 'update']);
@@ -73,4 +87,16 @@ Route::prefix('admin')->middleware('auth:sanctum')->group(function (): void {
     // one email, the subscribe confirmation, and that is written in code.
     Route::apiResource('orders', Admin\OrderController::class)->only(['index', 'show', 'update', 'destroy']);
     Route::apiResource('subscribers', Admin\SubscriberController::class)->except(['show']);
+
+    /*
+     * Who left the list. Its own section rather than rows in the casino
+     * network's Unsubscribes screen — see the controller for why.
+     *
+     * `count` and `export` are declared BEFORE the parameterised delete, or
+     * {subscriber} swallows them as ids.
+     */
+    Route::get('unsubscribes/count', [Admin\UnsubscribeController::class, 'count']);
+    Route::get('unsubscribes/export', [Admin\UnsubscribeController::class, 'export']);
+    Route::get('unsubscribes', [Admin\UnsubscribeController::class, 'index']);
+    Route::delete('unsubscribes/{subscriber}', [Admin\UnsubscribeController::class, 'destroy']);
 });

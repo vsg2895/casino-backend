@@ -9,7 +9,6 @@ use App\Models\Article;
 use App\Models\DeletedNewsSlug;
 use App\Models\Site;
 use App\Support\SiteCache;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -47,6 +46,9 @@ use Throwable;
  */
 class NewsScrapeService
 {
+    /** Posts deleted per batch when the retention window drops a backlog. */
+    private const int PRUNE_CHUNK = 200;
+
     public function __construct(
         private readonly NewsFeedParser $parser,
         private readonly NewsCoverGenerator $covers,
@@ -54,7 +56,8 @@ class NewsScrapeService
     ) {}
 
     /**
-     * Run every enabled source, then drop the oldest day — see pruneOldestDay().
+     * Run every enabled source, then drop news past the retention window —
+     * see pruneOlderThan().
      *
      * @return array{created: int, skipped: int, failed: int, pruned: int, sources: list<array<string, mixed>>}
      */
@@ -97,10 +100,14 @@ class NewsScrapeService
             $createdIds = [...$createdIds, ...$result['ids']];
         }
 
-        // Only when today's news came in: a run that found nothing new must
-        // not shrink the feed with nothing to replace what it removes.
-        if ($prune && config('news.prune_oldest_day', true) && $totals['created'] > 0) {
-            $pruned = $this->pruneOldestDay($site, $createdIds, $dryRun, $say);
+        // Only when today's news came in: a run that found nothing new must not
+        // shrink the feed with nothing to replace what it removes. With a fixed
+        // window that guard matters more than it did, not less — without it, a
+        // feed that has gone dead would empty the news section in `$pruneDays`.
+        $pruneDays = (int) config('news.prune_older_than_days', 0);
+
+        if ($prune && $pruneDays > 0 && $totals['created'] > 0) {
+            $pruned = $this->pruneOlderThan($site, $pruneDays, $createdIds, $dryRun, $say);
             $totals['pruned'] = count($pruned);
             $touched = [...$touched, ...$pruned];
         }
@@ -117,73 +124,76 @@ class NewsScrapeService
     }
 
     /**
-     * Delete every news post of the oldest day on the site: the rolling window
-     * that keeps the feed to recent news. Returns the slugs it deleted (or, on
-     * a dry run, would delete).
+     * Delete every news post older than `news.prune_older_than_days` days: the
+     * rolling window that keeps the feed to recent news. Returns the slugs it
+     * deleted (or, on a dry run, would delete).
      *
      * Deleted through NewsRemovalService, as MODELS, so the cover file goes
      * with each row, links to it are unwrapped and its URL answers 410.
      *
-     * ONCE PER DAY. A scraped row created earlier today means an earlier run
-     * already took today's news, and so already removed a day — without this,
-     * the hourly schedule would delete 24 days a day.
+     * THE CUTOFF IS A MIDNIGHT — the start of the day `$days` days back, not
+     * the moment `$days` x 24 hours ago. A post therefore leaves with the rest
+     * of its day, and the window is identical whichever hour of the day a run
+     * happens in, which is what makes the hourly schedule and a run by hand
+     * agree. With `$days = 3` the site keeps today and the three days before it.
      *
-     * Never touched: the rows this run created, posts from the last day, and
-     * posts with no date (a hand-written draft has nothing to age by).
+     * IDEMPOTENT, unlike the oldest-day rule it replaced: everything past the
+     * cutoff goes in one run, so a second run the same day finds nothing and
+     * the window never walks further back than it was asked for. That is why
+     * there is no "once per day" guard here any more.
      *
-     * @param list<int> $createdIds
+     * Never touched: the rows this run created, and posts with no date (a
+     * hand-written draft has nothing to age by). `$days` is floored at 1, so
+     * the last day of news can never be deleted.
+     *
+     * @param  list<int>  $createdIds
      * @return list<string>
      */
-    private function pruneOldestDay(Site $site, array $createdIds, bool $dryRun, callable $say): array
+    private function pruneOlderThan(Site $site, int $days, array $createdIds, bool $dryRun, callable $say): array
     {
-        $news = fn () => Article::query()
-            ->where('site_id', $site->id)
-            ->ofType(Article::TYPE_NEWS)
-            ->whereNotIn('id', $createdIds);
+        $cutoff = now()->subDays(max(1, $days))->startOfDay();
 
-        $alreadyRanToday = Article::withTrashed()
+        $ids = Article::query()
             ->where('site_id', $site->id)
             ->ofType(Article::TYPE_NEWS)
-            ->whereNotNull('source_ref')
             ->whereNotIn('id', $createdIds)
-            ->where('created_at', '>=', now()->startOfDay())
-            ->exists();
+            ->whereNotNull('published_at')
+            ->where('published_at', '<', $cutoff)
+            ->orderBy('id')
+            ->pluck('id')
+            ->all();
 
-        if ($alreadyRanToday) {
-            $say('Oldest day already removed today — nothing deleted.', 'line');
-
-            return [];
-        }
-
-        $oldest = $news()->whereNotNull('published_at')->orderBy('published_at')->value('published_at');
-
-        if ($oldest === null) {
-            return [];
-        }
-
-        $day = Carbon::parse($oldest)->startOfDay();
-
-        if ($day->greaterThanOrEqualTo(now()->subDay()->startOfDay())) {
-            $say('Every post is from the last day — nothing deleted.', 'line');
+        if ($ids === []) {
+            $say('No news published before ' . $cutoff->toDateString() . ' — nothing deleted.', 'line');
 
             return [];
         }
 
-        $doomed = $news()
-            ->whereBetween('published_at', [$day, $day->copy()->endOfDay()])
-            ->get();
+        if ($dryRun) {
+            $slugs = Article::query()->whereKey($ids)->orderBy('id')
+                ->pluck('slug')
+                ->map(static fn (mixed $slug): string => (string) $slug)
+                ->all();
+        } else {
+            $slugs = [];
 
-        // Through the removal service, so links to these posts are unwrapped
-        // and their URLs answer 410; run() refreshes once for the whole run.
-        $slugs = $dryRun
-            ? $doomed->map(static fn (Article $article): string => (string) $article->slug)->all()
-            : $this->removal->remove($site, $doomed, refresh: false);
+            // In batches, so a first run against months of backlog does not
+            // hydrate every row at once. run() refreshes the site once for
+            // everything the whole run touched, hence refresh: false.
+            foreach (array_chunk($ids, self::PRUNE_CHUNK) as $chunk) {
+                $slugs = [
+                    ...$slugs,
+                    ...$this->removal->remove($site, Article::query()->whereKey($chunk)->get(), refresh: false),
+                ];
+            }
+        }
 
         $say(sprintf(
-            '%s %d news post(s) from %s, the oldest day.',
+            '%s %d news post(s) published before %s — older than %d day(s).',
             $dryRun ? 'Would delete' : 'Deleted',
             count($slugs),
-            $day->toDateString(),
+            $cutoff->toDateString(),
+            $days,
         ), 'warn');
 
         return $slugs;

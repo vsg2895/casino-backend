@@ -55,18 +55,34 @@ return [
     'max_age_hours' => (int) env('NEWS_MAX_AGE_HOURS', 24),
 
     /**
-     * A rolling window: the first `news:scrape` of a day that brings in new
-     * items deletes every news post of the OLDEST day on the site — today's
-     * news in, the oldest day out. Covers are deleted with them.
+     * A rolling window: every `news:scrape` run that brings in new items
+     * deletes every news post older than this many days, by `published_at`.
+     * Covers are deleted with them. 0 turns the pruning off.
      *
-     * OFF by default since 2026-11-06. Deleting a day of news every day turned
-     * URLs Google had indexed into 404s, so the indexed set could never grow.
+     * AN AGE, NOT A DAY'S WALK. Until 2026-12-07 this was a boolean and each
+     * run removed the site's OLDEST calendar day, so the window it kept
+     * depended on how much history the site happened to hold: a site carrying
+     * two months of news needed two months of runs to arrive at a three-day
+     * window. An age states what is kept, and states the same thing on the
+     * first run as on the thousandth.
      *
-     * Once per day, not once per run: with the hourly schedule on, a run every
-     * hour would otherwise delete 24 days a day. Posts from the last day are
-     * never deleted, and neither are posts with no date.
+     * It is also IDEMPOTENT, which is why the "once per day" guard the old rule
+     * needed is gone: a second run in the same hour finds nothing left older
+     * than the cutoff, so the hourly schedule cannot over-delete.
+     *
+     * The cutoff is the START of the day this many days back, not the moment
+     * N x 24 hours ago, so posts leave in whole days at midnight. With 3, the
+     * site keeps today and the three days before it.
+     *
+     * OFF by default, and it must stay off by default. Deleting news days after
+     * publishing turns URLs Google has indexed into 410s, so the indexed set
+     * can never grow — exactly why the old pruning was switched off on
+     * 2026-11-06. This is a window an operator chooses, never a deploy default.
+     *
+     * A run that brings in nothing new deletes nothing, posts with no date are
+     * never deleted, and 1 is the smallest window: the last day always stays.
      */
-    'prune_oldest_day' => (bool) env('NEWS_PRUNE_OLDEST_DAY', false),
+    'prune_older_than_days' => (int) env('NEWS_PRUNE_OLDER_THAN_DAYS', 0),
 
     /**
      * How long a deleted news URL answers 410 Gone instead of 404, in days.
