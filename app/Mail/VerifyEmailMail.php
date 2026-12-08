@@ -52,6 +52,15 @@ class VerifyEmailMail extends Mailable implements SenderOverridable
          * @var array<string, bool>
          */
         public readonly array $visibleBlocks = [],
+        /**
+         * The "{site} is operated by {operator}." line, already resolved, or
+         * '' when it is switched off for this site.
+         *
+         * Passed in rather than looked up: this Mailable is serialised onto the
+         * queue, and a value read at render time could differ from the one the
+         * preview showed. Defaulted so every existing caller keeps its output.
+         */
+        public readonly string $operatorLine = '',
     ) {}
 
     public function envelope(): Envelope
@@ -108,6 +117,7 @@ class VerifyEmailMail extends Mailable implements SenderOverridable
                 'greeting'       => $this->greeting,
                 'showUnsubscribe' => $this->showUnsubscribe,
                 'visible'        => $this->visibleBlocks,
+                'operatorLine'   => $this->operatorLine,
                 'accent'         => $this->template['accent_color'],
             ],
         );

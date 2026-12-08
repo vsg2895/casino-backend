@@ -1,0 +1,269 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\BonusTemplates\Models;
+
+use App\Models\Site;
+use App\Support\DayWindow;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
+
+/**
+ * One address, one template: the claim, the log, and the opt-out credential.
+ *
+ * ── The claim ───────────────────────────────────────────────────────────────
+ *
+ * {@see claim()} INSERTS this row before the message is handed to a transport,
+ * and `(bonus_template_id, email)` is unique. Winning the insert is what earns
+ * the right to send. Every duplication route — two overlapping sweeps, a
+ * re-queued job, a queue retry, several workers, the same person being both a
+ * subscriber and a registered member — collapses onto that one constraint.
+ *
+ * A FAILED send keeps its row, marked `failed`. It is not deleted, so the
+ * address is not silently handed back to the next sweep; the history screen
+ * shows what went wrong and the operator decides. That differs from the
+ * post-verification job, which releases its claim on failure — there the claim
+ * lives on the subscriber row and releasing it is the only way to retry at
+ * all, whereas here the queue's own retry re-enters {@see markSent()} on the
+ * row this job already owns.
+ */
+class BonusTemplateSend extends Model
+{
+    public const string TYPE_NEWSLETTER = 'newsletter';
+
+    public const string TYPE_USER = 'user';
+
+    public const string STATUS_QUEUED = 'queued';
+
+    public const string STATUS_SENT = 'sent';
+
+    public const string STATUS_FAILED = 'failed';
+
+    protected $fillable = [
+        'bonus_template_id',
+        'recipient_type',
+        'recipient_id',
+        'email',
+        'branding_site_id',
+        'source_site_id',
+        'anchor_at',
+        'due_at',
+        'status',
+        'provider_message_id',
+        'error',
+        'sent_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'anchor_at' => 'datetime',
+            'due_at'    => 'datetime',
+            'sent_at'   => 'datetime',
+        ];
+    }
+
+    /**
+     * Addresses are compared normalised, everywhere.
+     *
+     * Done in a mutator rather than at each call site because the unique index
+     * is what enforces once-only delivery: one caller writing " Ani@X.com "
+     * where another writes "ani@x.com" would produce two rows that the index
+     * considers different people, and the address would be mailed twice.
+     */
+    public function setEmailAttribute(mixed $value): void
+    {
+        $this->attributes['email'] = self::normalise((string) $value);
+    }
+
+    public static function normalise(string $email): string
+    {
+        return mb_strtolower(trim($email));
+    }
+
+    public function template(): BelongsTo
+    {
+        return $this->belongsTo(BonusTemplate::class, 'bonus_template_id');
+    }
+
+    public function brandingSite(): BelongsTo
+    {
+        return $this->belongsTo(Site::class, 'branding_site_id');
+    }
+
+    public function sourceSite(): BelongsTo
+    {
+        return $this->belongsTo(Site::class, 'source_site_id');
+    }
+
+    /** @param  Builder<self>  $query */
+    public function scopeSent(Builder $query): Builder
+    {
+        return $query->where('status', self::STATUS_SENT);
+    }
+
+    /*
+     * ── History filters ────────────────────────────────────────────────────
+     *
+     * Every one of these IGNORES input it does not understand rather than
+     * rejecting it. This is a read-only audit listing reached from bookmarks
+     * and back buttons, and a stale `status=sucess` should show the unfiltered
+     * log, not a 422 the operator cannot act on.
+     */
+
+    /** @param  Builder<self>  $query */
+    public function scopeSearch(Builder $query, mixed $term): Builder
+    {
+        $term = is_scalar($term) ? trim((string) $term) : '';
+
+        if ($term === '') {
+            return $query;
+        }
+
+        // Wildcards escaped, so a typed `%` cannot turn a prefix lookup into a
+        // full scan of the table.
+        $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $term);
+
+        return $query->where('email', 'like', $escaped . '%');
+    }
+
+    /** @param  Builder<self>  $query */
+    public function scopeForTemplate(Builder $query, mixed $templateId): Builder
+    {
+        return is_numeric($templateId)
+            ? $query->where('bonus_template_id', (int) $templateId)
+            : $query;
+    }
+
+    /**
+     * The site the recipient actually signed up to — not the brand on the
+     * message. That one is `branding_site_id`, and for a network-wide campaign
+     * it is the same value on every row, so filtering by it answers nothing.
+     *
+     * @param  Builder<self>  $query
+     */
+    public function scopeForSourceSite(Builder $query, mixed $siteId): Builder
+    {
+        return is_numeric($siteId)
+            ? $query->where('source_site_id', (int) $siteId)
+            : $query;
+    }
+
+    /** @param  Builder<self>  $query */
+    public function scopeWithStatus(Builder $query, mixed $status): Builder
+    {
+        return is_string($status) && in_array($status, [self::STATUS_QUEUED, self::STATUS_SENT, self::STATUS_FAILED], true)
+            ? $query->where('status', $status)
+            : $query;
+    }
+
+    /** @param  Builder<self>  $query */
+    public function scopeForRecipientType(Builder $query, mixed $type): Builder
+    {
+        return is_string($type) && in_array($type, [self::TYPE_NEWSLETTER, self::TYPE_USER], true)
+            ? $query->where('recipient_type', $type)
+            : $query;
+    }
+
+    /**
+     * Inclusive from 00:00 of the given day IN THE OPERATOR'S ZONE.
+     *
+     * Filters on `created_at`, not `sent_at`: a queued or failed row has no
+     * `sent_at`, and a date filter that silently drops every row the operator
+     * is looking for is worse than no filter. `created_at` is when the attempt
+     * was made, which is the question being asked.
+     *
+     * @param  Builder<self>  $query
+     */
+    public function scopeAttemptedFrom(Builder $query, mixed $date, ?string $timezone = null): Builder
+    {
+        $at = DayWindow::startUtc(self::dayString($date), $timezone);
+
+        return $at === null ? $query : $query->where('created_at', '>=', $at);
+    }
+
+    /** @param  Builder<self>  $query */
+    public function scopeAttemptedUntil(Builder $query, mixed $date, ?string $timezone = null): Builder
+    {
+        $at = DayWindow::endUtc(self::dayString($date), $timezone);
+
+        return $at === null ? $query : $query->where('created_at', '<=', $at);
+    }
+
+    /**
+     * Newest attempt first — the order the history screen reads in.
+     *
+     * By id, not by `created_at`: two rows written in the same second are
+     * common (one sweep queues a batch at once) and a tie makes the paginator
+     * repeat or skip rows between pages.
+     *
+     * @param  Builder<self>  $query
+     */
+    public function scopeNewest(Builder $query): Builder
+    {
+        return $query->orderByDesc('id');
+    }
+
+    /** A `Y-m-d` query-string value, or null when it is not one. */
+    private static function dayString(mixed $value): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $value = trim($value);
+
+        return preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $value) === 1 ? $value : null;
+    }
+
+    /**
+     * Take this address for this template, or lose the race.
+     *
+     * Returns the row on a win and NULL when somebody else already holds it.
+     * The duplicate-key error is caught rather than pre-checked with an
+     * `exists()`: a check followed by an insert has a window between them, and
+     * that window is exactly where two workers running the same minute both
+     * decide they may send.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public static function claim(array $attributes): ?self
+    {
+        try {
+            return static::create($attributes + ['status' => self::STATUS_QUEUED]);
+        } catch (QueryException $e) {
+            // 23000 — integrity constraint violation. Anything else is a real
+            // database problem and must not be swallowed as "already claimed".
+            if ((string) $e->getCode() !== '23000') {
+                throw $e;
+            }
+
+            return null;
+        }
+    }
+
+    public function markSent(?string $messageId = null): void
+    {
+        $this->forceFill([
+            'status'              => self::STATUS_SENT,
+            'provider_message_id' => $messageId,
+            'error'               => null,
+            'sent_at'             => Carbon::now(),
+        ])->save();
+    }
+
+    public function markFailed(string $error): void
+    {
+        $this->forceFill([
+            'status' => self::STATUS_FAILED,
+            // Truncated: a provider stack trace in a TEXT column read by an
+            // admin table is noise, and the useful part is always the head.
+            'error'  => Str::limit($error, 500),
+        ])->save();
+    }
+}

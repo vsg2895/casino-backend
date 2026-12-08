@@ -129,8 +129,12 @@ class EmailSendRoutingTest extends TestCase
                 && $from?->address === 'noreply@winpalack.com'
                 // …but the display name still reflects the site.
                 && $from?->name === $fromName
-                // …and the links in the body point at the subscribing site's real URL.
-                && str_contains($mail->verifyUrl, 'https://idevaffiliation.com/verify/');
+                // …and the verify link points at the OPERATOR's domain, not the
+                // subscribing site's. One host confirms for the whole network;
+                // see OperatorSetting::verifyUrl(). The unsubscribe link is
+                // still per-site, which is asserted in OperatorVerifyEmailTest.
+                && str_contains($mail->verifyUrl, 'https://winpalack.com/verify/')
+                && ! str_contains($mail->verifyUrl, 'idevaffiliation.com/verify/');
         });
     }
 

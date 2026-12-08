@@ -49,6 +49,25 @@ Schedule::command('promotions:dispatch-due')
 // fixed WHEN IT IS TAKEN, shipping a shorter expiry does not shorten one that
 // is already stuck. Removing it means a killed run costs one missed minute
 // instead of needing `schedule:clear-cache` to recover.
+/*
+ * Bonus Template Builder. Every minute, like the promotion sweeps beside it:
+ * a template's send time is a wall-clock instant (anchor + N days, same time
+ * of day), so a coarser tick would deliver late by up to its own interval.
+ *
+ * withoutOverlapping() because the brief asks for it. It is belt-and-braces
+ * here rather than the actual protection: the unique index on
+ * `bonus_template_sends` is what makes delivery once-only, and it holds across
+ * workers and servers where a cache mutex does not. Note the deliberate
+ * ABSENCE of it on promotions:dispatch-verification below — that was removed
+ * on purpose, so a killed run costs one missed minute instead of needing
+ * schedule:clear-cache to recover. The same risk applies here; the expiry
+ * keeps it bounded.
+ */
+Schedule::command('bonus-templates:dispatch')
+    ->everyMinute()
+    ->withoutOverlapping(5)
+    ->onOneServer();
+
 Schedule::command('promotions:dispatch-verification')
     ->everyMinute();
 

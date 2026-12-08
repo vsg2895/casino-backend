@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Admin;
 
+use App\Models\Site;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreSiteRequest extends FormRequest
 {
@@ -27,6 +29,10 @@ class StoreSiteRequest extends FormRequest
             'settings'         => ['nullable', 'array'],
             'active'           => ['boolean'],
             'newsletter_emails_enabled' => ['boolean'],
+            // Whether this site's email carries the "operated by" line:
+            // inherit the network switch, or pin it on or off. See
+            // App\Models\Site::OPERATOR_LINE_MODES.
+            'operator_line_mode' => ['sometimes', Rule::in(Site::OPERATOR_LINE_MODES)],
             // Opt-in per site. Absent means the column default (false) stands.
             'countries_enabled' => ['sometimes', 'boolean'],
             'reviews_enabled'   => ['sometimes', 'boolean'],

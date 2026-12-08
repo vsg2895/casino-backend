@@ -23,6 +23,9 @@ class SiteResource extends JsonResource
             'settings'         => $this->settings,
             'active'           => $this->active,
             'newsletter_emails_enabled' => (bool) $this->newsletter_emails_enabled,
+            // Coalesced, never the raw column: a legacy NULL means "inherit",
+            // and the admin's dropdown must be able to select what it is given.
+            'operator_line_mode' => $this->resource->operatorLineMode(),
             // Feature switches. Both default false — a new feature never
             // switches itself on for a live domain.
             'countries_enabled' => (bool) $this->countries_enabled,

@@ -126,7 +126,7 @@ app/
 │   │   │              TwilioConfig, SendgridKey, MailgunKey, EmailSchedule,
 │   │   │              SiteEmailTemplate, SiteVerifyEmail, SitePromotionEmail,
 │   │   │              VerificationPromotionEmail, WarmupEmail, PromotionEmailHistory,
-│   │   │              Unsubscribe, EmailTemplateType, MediaUpload
+│   │   │              Unsubscribe, EmailTemplateType, MediaUpload, OperatorSetting
 │   │   ├── Public/    Casino, CasinoReview, Category, Country, SpecialOffer, CmsPage, SocialLink,
 │   │   │              Newsletter, Unsubscribe, Verify, SiteFeature
 │   │   └── AuthController.php
@@ -155,9 +155,18 @@ app/
 ├── Support/           SiteCache, CsvExport, XlsxExport, EmailGreeting, LegalPageContent,
 │                      Mail/, Phone/, Spreadsheet/
 ├── Mail/              Mailables + Concerns/HasSenderOverride, Contracts/SenderOverridable
-└── Console/Commands/  promotions:dispatch-due, promotions:dispatch-verification,
-                       promotions:manage-history-partitions, casinos:seo-meta,
-                       countries:fetch-flags, …
+├── Console/Commands/  promotions:dispatch-due, promotions:dispatch-verification,
+│                      promotions:manage-history-partitions, casinos:seo-meta,
+│                      countries:fetch-flags, …
+└── BonusTemplates/    SELF-CONTAINED MODULE — the Bonus Template Builder, beside
+                       app/Perfume rather than spread through the tree above. Its own
+                       Models, Services, Mail, Jobs, Console, Http/{Controllers/Admin,
+                       Requests,Resources} and mail view. Registered by
+                       BonusTemplateServiceProvider in bootstrap/providers.php, because
+                       Laravel auto-discovers commands only under app/Console/Commands.
+                       It READS other features (SitePromotionEmail, Unsubscribe,
+                       PromotionMailerFactory) and writes none of their tables.
+                       See docs/MESSAGING.md#bonus-template-builder
 ```
 
 ---

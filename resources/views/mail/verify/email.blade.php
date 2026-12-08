@@ -26,7 +26,16 @@
     // tightened toward each other ONLY while the identity row renders; with it
     // hidden the body keeps its full 32px, or the email would end abruptly.
     $identityShown = $show('postal_address') || $show('contact_email');
-    $bodyPadBottom = $identityShown ? '18px' : '32px';
+
+    // THE OPERATED-BY LINE. Not one of the hideable $visible blocks and not a
+    // template field: it is resolved from the global operator settings and the
+    // site's own override, so one edit in the admin turns it on or off across
+    // the network. Empty means "switched off for this site", and the row goes
+    // rather than rendering a blank line.
+    $operatorLine = trim((string) ($operatorLine ?? ''));
+    $operatorShown = $operatorLine !== '';
+
+    $bodyPadBottom = ($identityShown || $operatorShown) ? '18px' : '32px';
 @endphp
 <body style="margin:0; padding:0; background-color:#f3f4f6; -webkit-font-smoothing:antialiased; font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">
     @if (! empty($t['header_subtitle']))
@@ -136,13 +145,32 @@
                         </td>
                     </tr>
 
-                    {{-- Footer identity — postal address · monitored contact. Each
-                         hideable, each keeping its text. --}}
-                    @if ($identityShown)
+                    {{-- "{site} is operated by {operator}." — the one line that
+                         says this brand is part of a network. Above the identity
+                         line, because it introduces the company the address
+                         below then belongs to. --}}
+                    @if ($operatorShown)
                         <tr>
                             <td style="padding:6px 32px 0; text-align:center;">
-                                @php $addressLine = implode(', ', array_filter([$siteName, $t['postal_address'] ?? ''])); @endphp
-                                <p style="margin:0; font-size:11px; line-height:1.5; color:{{ $footerColor }};">{{ $addressLine }}@if ($show('contact_email')) &nbsp;·&nbsp; <a href="mailto:{{ $t['contact_email'] }}" style="color:{{ $accent }}; text-decoration:underline;">{{ $t['contact_email'] }}</a>@endif</p>
+                                <p style="margin:0; font-size:11px; line-height:1.5; color:{{ $footerColor }};">{{ $operatorLine }}</p>
+                            </td>
+                        </tr>
+                    @endif
+
+                    {{-- Footer identity — postal address · monitored contact. Each
+                         hideable, each keeping its text.
+
+                         The site name is NO LONGER prefixed here. It used to be
+                         hardcoded in front of the address, from $siteName, which
+                         made the line read "Betpulsehq, <address>" and claimed
+                         the brand was the entity at that address. The address is
+                         the OPERATOR's, and the default template now names it
+                         through {{operator_name}} — one field, visible and
+                         editable, instead of half a line built by the layout. --}}
+                    @if ($identityShown)
+                        <tr>
+                            <td style="padding:{{ $operatorShown ? '2px' : '6px' }} 32px 0; text-align:center;">
+                                <p style="margin:0; font-size:11px; line-height:1.5; color:{{ $footerColor }};">{{ $t['postal_address'] ?? '' }}@if ($show('contact_email')) &nbsp;·&nbsp; <a href="mailto:{{ $t['contact_email'] }}" style="color:{{ $accent }}; text-decoration:underline;">{{ $t['contact_email'] }}</a>@endif</p>
                             </td>
                         </tr>
                     @endif

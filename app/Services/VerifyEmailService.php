@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Mail\VerifyEmailMail;
 use App\Models\Newsletter;
+use App\Models\OperatorSetting;
 use App\Models\Site;
 use App\Models\SiteVerifyEmail;
 use App\Models\Unsubscribe;
@@ -23,17 +24,41 @@ class VerifyEmailService
     /**
      * Placeholder values available to every template string.
      *
+     * PER-SITE values and OPERATOR values sit side by side here, which is the
+     * whole design: `site_*` still names the brand somebody subscribed to, and
+     * `operator_*` names the company behind it. A template chooses which it
+     * wants in any given line.
+     *
+     * `$operator` is accepted rather than fetched so one send resolves the
+     * singleton once, and so a test can hand in an unsaved row. Null falls back
+     * to {@see OperatorSetting::current()}.
+     *
      * @return array<string, string>
      */
-    public function context(Site $site, string $email, string $unsubscribeUrl, string $verifyUrl): array
-    {
+    public function context(
+        Site $site,
+        string $email,
+        string $unsubscribeUrl,
+        string $verifyUrl,
+        ?OperatorSetting $operator = null,
+    ): array {
+        $operator ??= OperatorSetting::current();
+
         return [
             'site_name'       => $site->name,
             'site_url'        => 'https://' . $site->domain,
+            // The site's monitored reply-to, as a placeholder in its own right,
+            // so the footer identity line can name the operator's address and
+            // the SITE's mailbox in the same sentence.
+            'site_contact_email' => 'info@' . $site->domain,
             'email'           => $email,
             'year'            => (string) Carbon::now()->year,
             'unsubscribe_url' => $unsubscribeUrl,
             'verify_url'      => $verifyUrl,
+            // Always present, so a template carrying {{operator_line}} renders
+            // an empty line rather than the raw placeholder when the line is
+            // switched off for this site.
+            ...$operator->placeholders($site),
         ];
     }
 
@@ -53,7 +78,8 @@ class VerifyEmailService
             $site,
             $template,
             $newsletter->email,
-            $template->verifyUrl($site, $verifyToken),
+            // The OPERATOR's domain, for every site — see OperatorSetting.
+            OperatorSetting::current()->verifyUrl($verifyToken),
             $template->unsubscribeUrl($site, $unsubToken),
             Unsubscribe::siteOneClickUrl($site, $unsubToken),
             $newsletter->full_name,
@@ -95,7 +121,9 @@ class VerifyEmailService
             $site,
             $template,
             $sampleEmail,
-            $template->verifyUrl($site, $verifyToken),
+            // Same builder as a real send, so the preview and "send test" show
+            // the operator domain the subscriber will actually be sent to.
+            OperatorSetting::current()->verifyUrl($verifyToken),
             $template->unsubscribeUrl($site, $unsubToken),
             Unsubscribe::siteOneClickUrl($site, $unsubToken),
             $sampleName,
@@ -120,7 +148,8 @@ class VerifyEmailService
         string $oneClickUrl,
         ?string $fullName = null,
     ): VerifyEmailMail {
-        $context = $this->context($site, $email, $unsubscribeUrl, $verifyUrl);
+        $operator = OperatorSetting::current();
+        $context = $this->context($site, $email, $unsubscribeUrl, $verifyUrl, $operator);
 
         return new VerifyEmailMail(
             template: $template->render($context),
@@ -148,6 +177,10 @@ class VerifyEmailService
             showUnsubscribe: $template->showsUnsubscribeLink(),
             // Which optional footer blocks this template currently shows.
             visibleBlocks: $template->visibleBlocks(),
+            // Rendered as its own footer line above the identity line. Empty
+            // when the network switch is off, or this site has pinned it off,
+            // and the Blade then drops the row entirely.
+            operatorLine: $operator->lineFor($site),
         );
     }
 }

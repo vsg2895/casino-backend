@@ -34,6 +34,12 @@ class PostVerificationPageTest extends TestCase
     /** @var list<string> */
     private const SITES = ['idevaffiliation', 'winpalack', 'roulettingo', 'viglinksi'];
 
+    /**
+     * The one site whose verify page belongs to the OPERATOR rather than to a
+     * brand: every verify link in the network resolves here now.
+     */
+    private const OPERATOR_SITE = 'winpalack';
+
     private function pagePath(string $site): string
     {
         return base_path("../sites/{$site}/src/app/verify/[token]/page.tsx");
@@ -182,10 +188,23 @@ class PostVerificationPageTest extends TestCase
         }
     }
 
-    public function test_no_page_hardcodes_a_brand_name(): void
+    /**
+     * The per-site pages still name themselves from their own env.
+     *
+     * These are reached by verification links in email already sent, which
+     * pointed at each site's own domain — so a subscriber landing here signed
+     * up HERE, and the site's own name is the right one to show.
+     *
+     * {@see self::OPERATOR_SITE} is excluded and has its own test below: it is
+     * the network's landing page now and names the brand the API reports.
+     */
+    public function test_no_per_site_page_hardcodes_a_brand_name(): void
     {
-        // Shared across four sites — the name must come from the site's own env.
         foreach (self::SITES as $site) {
+            if ($site === self::OPERATOR_SITE) {
+                continue;
+            }
+
             $source = $this->pageSource($site);
 
             $this->assertStringContainsString('NEXT_PUBLIC_SITE_NAME', $source);
@@ -194,6 +213,29 @@ class PostVerificationPageTest extends TestCase
                 $this->assertStringNotContainsString($brand, $source, "{$site} hardcodes {$brand}");
             }
         }
+    }
+
+    /**
+     * The OPERATOR's page is the exception, and has to be.
+     *
+     * Every verify email in the network now links to the operator's domain,
+     * whichever brand sent it, so this one page serves subscribers from all of
+     * them. Reading `NEXT_PUBLIC_SITE_NAME` here would tell a Betpulsehq
+     * subscriber their "Winpalack subscription" is confirmed — so the brand
+     * comes from the API's `site_name` instead, and the only name the page
+     * hardcodes is the operator's own, which is whose page it is.
+     */
+    public function test_the_operators_page_names_the_brand_the_api_reports(): void
+    {
+        $source = $this->pageSource(self::OPERATOR_SITE);
+
+        // The subscriber's brand, from the response — not from this site's env.
+        $this->assertStringContainsString('siteName', $source);
+        $this->assertStringNotContainsString('NEXT_PUBLIC_SITE_NAME', $source);
+
+        // And it says what the relationship is, rather than assuming the
+        // visitor has heard of the domain they just landed on.
+        $this->assertStringContainsString('network', $source);
     }
 
     public function test_every_page_keeps_its_own_accent(): void

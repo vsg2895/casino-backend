@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Admin;
 
+use App\Models\Site;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -32,6 +33,10 @@ class UpdateSiteRequest extends FormRequest
             // Off keeps the signup form and the stored subscriber; only the
             // outbound mail stops.
             'newsletter_emails_enabled' => ['sometimes', 'boolean'],
+            // Whether this site's email carries the "operated by" line:
+            // inherit the network switch, or pin it on or off. See
+            // App\Models\Site::OPERATOR_LINE_MODES.
+            'operator_line_mode' => ['sometimes', Rule::in(Site::OPERATOR_LINE_MODES)],
             'countries_enabled' => ['sometimes', 'boolean'],
             // The countries whose page this site marks `noindex` and leaves
             // out of its sitemap. The whole set: what is sent replaces it.

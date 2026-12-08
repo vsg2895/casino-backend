@@ -110,10 +110,20 @@ class SiteVerifyEmail extends Model
             'header_subtitle'   => 'One quick step to confirm it’s really you.',
             'heading'           => 'Confirm your email address',
             'intro_text'        => 'Please confirm your email address to activate your **{{site_name}}** subscription.',
-            'offer_text'        => 'This makes sure we send your offers to the right inbox.',
+            // The network line. This is the one paragraph that says the site is
+            // not alone, and it names the operator twice on purpose: once as
+            // the network, once as who picked the offers.
+            'offer_text'        => '{{site_name}} is part of the {{operator_name}} network. Once verified, you\'ll receive exclusive casino offers and free-spin bonuses selected by {{operator_name}}.',
             'spam_notice'       => "If you didn't request this, you can safely ignore this email.",
             'footer_note'       => 'You received this email because an address was registered at {{site_name}}.',
-            'postal_address'    => '123 Example Street, City 00000, Country',
+            // The CAN-SPAM identity line, and it identifies the OPERATOR: the
+            // company that answers for the mail, not the brand on the header.
+            // Resolved at render time, so correcting the address in the admin
+            // fixes every site's email without touching a template.
+            //
+            // It replaced a hardcoded '123 Example Street, City 00000, Country'
+            // — an invented address in the one line that exists to be true.
+            'postal_address'    => '{{operator_name}}, {{operator_address}}',
             // A MONITORED mailbox that accepts replies — never no-reply@.
             'contact_email'     => 'info@' . $site->domain,
             'unsubscribe_label' => 'Unsubscribe',
@@ -121,7 +131,8 @@ class SiteVerifyEmail extends Model
             // The footer link is shown by default; the admin can remove and
             // restore it without losing the label above.
             'unsubscribe_enabled' => true,
-            'copyright_text'    => '© {{year}} {{site_name}}. All rights reserved.',
+            // The operator holds the copyright, not the individual brand.
+            'copyright_text'    => '© {{year}} {{operator_name}}. All rights reserved.',
             'accent_color'      => '#4f1d96',
             'active'            => true,
         ];
@@ -194,6 +205,14 @@ class SiteVerifyEmail extends Model
             $out[$field] = self::richToHtml($replace((string) $this->{$field}));
         }
 
+        // The identity line joins two placeholders with a literal comma
+        // ('{{operator_name}}, {{operator_address}}'), and the address is empty
+        // until an operator types the real one in. A resolved placeholder that
+        // came back empty must not leave its punctuation behind — 'Winpalack, '
+        // in a CAN-SPAM line looks like a truncated record, so the separators
+        // are tidied after substitution rather than before.
+        $out['postal_address'] = self::tidySeparators($out['postal_address']);
+
         $out['accent_color'] = $this->accent_color;
 
         // Colours never take placeholders. Falls back to the design default so
@@ -214,6 +233,21 @@ class SiteVerifyEmail extends Model
         $out['button_text_font_size'] = $size > 0 ? $size : self::BUTTON_TEXT_DEFAULT_SIZE;
 
         return $out;
+    }
+
+    /**
+     * Collapse the punctuation an empty placeholder leaves behind.
+     *
+     * 'Winpalack, ' becomes 'Winpalack'; ', London' becomes 'London'; a line
+     * that resolved to nothing but separators becomes ''. Only commas, middots
+     * and whitespace are touched, so a real address keeps its own commas.
+     */
+    private static function tidySeparators(string $value): string
+    {
+        $value = (string) preg_replace('/\s*([,·])\s*(?=[,·]|$)/u', '', trim($value));
+        $value = (string) preg_replace('/^\s*[,·]\s*/u', '', $value);
+
+        return trim((string) preg_replace('/\s+/u', ' ', $value));
     }
 
     /** Escape HTML, then convert a minimal **bold** syntax to <strong>. */
@@ -248,13 +282,17 @@ class SiteVerifyEmail extends Model
         return $site->frontendBaseUrl() . '/unsubscribe/' . Str::of($token)->trim();
     }
 
-    /**
-     * Absolute double opt-in verify URL for a subscriber on this site. Reuses the
-     * subscriber's opaque subscription token as the credential; clicking it lands
-     * on the public /verify/{token} page which marks them verified.
+    /*
+     * There is deliberately no verifyUrl() here any more.
+     *
+     * It used to answer `$site->frontendBaseUrl() . '/verify/' . $token`, so the
+     * confirmation link resolved on whichever brand the subscriber had signed up
+     * to. It is now ONE host for the whole network and belongs to the operator,
+     * so {@see \App\Models\OperatorSetting::verifyUrl()} is the only thing
+     * that builds it — a per-site copy here would be a second answer to a
+     * question that must have one.
+     *
+     * The unsubscribe link above is unchanged and still per-site: opting out is
+     * about the list that mailed you, and that is the site's own list.
      */
-    public function verifyUrl(Site $site, string $token): string
-    {
-        return $site->frontendBaseUrl() . '/verify/' . Str::of($token)->trim();
-    }
 }

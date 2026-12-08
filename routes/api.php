@@ -40,6 +40,9 @@ use App\Http\Controllers\Api\Admin\SiteRevalidationController;
 use App\Http\Controllers\Api\Admin\SiteEmailTemplateController;
 use App\Http\Controllers\Api\Admin\SiteVerifyEmailController;
 use App\Http\Controllers\Api\Admin\SitePromotionEmailController;
+use App\BonusTemplates\Http\Controllers\Admin\BonusTemplateController;
+use App\BonusTemplates\Http\Controllers\Admin\BonusTemplateHistoryController;
+use App\Http\Controllers\Api\Admin\OperatorSettingController;
 use App\Http\Controllers\Api\Admin\VerificationPromotionEmailController;
 use App\Http\Controllers\Api\Admin\SocialLinkController as AdminSocialLinkController;
 use App\Http\Controllers\Api\Admin\SpecialOfferController as AdminSpecialOfferController;
@@ -201,6 +204,15 @@ Route::prefix('v1')->group(function () {
         Route::post('sites/{site}/promotion-email/preview', [SitePromotionEmailController::class, 'preview']);
         Route::post('sites/{site}/promotion-email/test', [SitePromotionEmailController::class, 'sendTest']);
 
+        /*
+         * The OPERATOR — the parent brand every site is run by. One global row,
+         * so no {site} segment: a site's own override of the operated-by line
+         * is a field on that site (`operator_line_mode`), edited with the rest
+         * of its settings rather than here.
+         */
+        Route::get('operator', [OperatorSettingController::class, 'show']);
+        Route::put('operator', [OperatorSettingController::class, 'update']);
+
         // GLOBAL post-verification promotion — one template for every site, so
         // deliberately no {site} segment. Sent by SendVerificationPromotionJob
         // once `newsletters.created_at + delay_minutes` has elapsed for a
@@ -238,6 +250,69 @@ Route::prefix('v1')->group(function () {
         Route::delete('verify-email-sends/{verifyEmailSend}', [VerifyEmailSendController::class, 'destroy']);
         Route::post('verification-promotion/preview', [VerificationPromotionEmailController::class, 'preview']);
         Route::post('verification-promotion/test', [VerificationPromotionEmailController::class, 'sendTest']);
+
+        /*
+         * ── Bonus Template Builder ──────────────────────────────────────────
+         *
+         * Its own module (app/BonusTemplates), so these controllers are not in
+         * App\Http\Controllers — the same arrangement app/Perfume uses.
+         *
+         * A campaign has a BRANDING site (`site_id`, whose name and footer the
+         * message carries) and, separately, a RECIPIENT SCOPE that defaults to
+         * every site in the network. Neither segment appears in these paths
+         * because both are fields on the template rather than route context.
+         *
+         * Literal segments are declared BEFORE the resource, per the
+         * convention: `bonus-templates/{bonusTemplate}` would otherwise
+         * swallow "count", "history" and "bonus-options" as ids.
+         */
+        Route::get('bonus-templates/count', [BonusTemplateController::class, 'count']);
+        // The offers this builder may choose from — everything EXCEPT special
+        // offers, which is not a slug test; see BonusSnapshot::selectable().
+        Route::get('bonus-templates/bonus-options', [BonusTemplateController::class, 'bonusOptions']);
+        // Sender fields a new campaign is PRE-FILLED from, read (never written)
+        // from that site's Promotion Emails row.
+        Route::get('bonus-templates/sender-defaults/{site}', [BonusTemplateController::class, 'senderDefaults']);
+        // The create screen's live preview: no template exists yet, so the
+        // snapshot is read fresh from the chosen bonus.
+        Route::post('bonus-templates/preview', [BonusTemplateController::class, 'previewDraft']);
+
+        /*
+         * The send log. One listing serves both the global history and a single
+         * campaign's page, which passes `bonus_template_id` — two endpoints
+         * would be two places for a filter to drift.
+         *
+         * DELETE removes a row AND the claim on that address, so an active
+         * campaign will mail it again. The admin screen says so before calling.
+         */
+        Route::get('bonus-templates/history', [BonusTemplateHistoryController::class, 'index']);
+        Route::get('bonus-templates/history/count', [BonusTemplateHistoryController::class, 'count']);
+        Route::delete('bonus-templates/history/{send}', [BonusTemplateHistoryController::class, 'destroy']);
+
+        /*
+         * `->parameters()` renames the resource's segment from the default
+         * `{bonus_template}` to `{bonusTemplate}`.
+         *
+         * Not cosmetic: the update Form Request reads the template being edited
+         * off the route to validate "scope is selected_sites, so the selection
+         * must not be empty" against the STORED list. `route('bonusTemplate')`
+         * returns null under the default name, and that rule would then pass
+         * silently on every update.
+         */
+        Route::apiResource('bonus-templates', BonusTemplateController::class)
+            ->parameters(['bonus-templates' => 'bonusTemplate']);
+
+        // Per-campaign actions. `activate` is what stamps the backfill line, so
+        // it is a POST rather than a field on the update form — see
+        // BonusTemplate::activate().
+        Route::post('bonus-templates/{bonusTemplate}/preview', [BonusTemplateController::class, 'preview']);
+        Route::post('bonus-templates/{bonusTemplate}/test', [BonusTemplateController::class, 'sendTest']);
+        Route::post('bonus-templates/{bonusTemplate}/activate', [BonusTemplateController::class, 'activate']);
+        Route::post('bonus-templates/{bonusTemplate}/pause', [BonusTemplateController::class, 'pause']);
+        Route::post('bonus-templates/{bonusTemplate}/duplicate', [BonusTemplateController::class, 'duplicate']);
+        // Takes the live offer's values onto the frozen snapshot — the
+        // deliberate opposite of what the snapshot exists to prevent.
+        Route::post('bonus-templates/{bonusTemplate}/refresh-bonus', [BonusTemplateController::class, 'refreshBonus']);
 
         // Casinos ("Products")
         // Dedicated record counter. MUST be declared before the resource route,

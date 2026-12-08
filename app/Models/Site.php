@@ -56,6 +56,9 @@ class Site extends Model
         // Legal identity — read by legal pages, the footer and the
         // Organization JSON-LD. See App\Support\LegalIdentity.
         'legal_entity_name',
+        // Whether this site's email shows the "operated by" line: inherit the
+        // network switch, or pin it on or off. See operatorLineMode().
+        'operator_line_mode',
         'registered_address',
         'company_number',
         'governing_law',
@@ -68,6 +71,43 @@ class Site extends Model
     protected $hidden = [
         'api_key',
     ];
+
+    /**
+     * The three states of the per-site "operated by" override.
+     *
+     * INHERIT is the default and means "whatever the network says", so the
+     * line can be turned on or off for every site in one edit until somebody
+     * deliberately pins one. Declared here because the Form Request rule, the
+     * resolver in {@see OperatorSetting::lineEnabledFor()} and the admin's
+     * dropdown must all read one list.
+     */
+    public const string OPERATOR_LINE_INHERIT = 'inherit';
+
+    public const string OPERATOR_LINE_ON = 'on';
+
+    public const string OPERATOR_LINE_OFF = 'off';
+
+    /** @var list<string> */
+    public const array OPERATOR_LINE_MODES = [
+        self::OPERATOR_LINE_INHERIT,
+        self::OPERATOR_LINE_ON,
+        self::OPERATOR_LINE_OFF,
+    ];
+
+    /**
+     * This site's override, coalesced.
+     *
+     * A row written before the column existed, a NULL, or anything not in
+     * {@see OPERATOR_LINE_MODES} all mean INHERIT: an unrecognised value must
+     * fall back to following the network, never to a silent "off" that would
+     * drop a required identity line from this site's email without saying so.
+     */
+    public function operatorLineMode(): string
+    {
+        $mode = (string) ($this->operator_line_mode ?? self::OPERATOR_LINE_INHERIT);
+
+        return in_array($mode, self::OPERATOR_LINE_MODES, true) ? $mode : self::OPERATOR_LINE_INHERIT;
+    }
 
     protected function casts(): array
     {

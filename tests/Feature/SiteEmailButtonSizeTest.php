@@ -164,7 +164,11 @@ class SiteEmailButtonSizeTest extends TestCase
 
     // ── Footer text colour ───────────────────────────────────────────────────
 
-    public function test_the_footer_text_colour_applies_to_all_three_footer_lines(): void
+    /**
+     * FOUR lines since the operated-by line was added above the address — it is
+     * footer text and takes the same colour, which is the point of the setting.
+     */
+    public function test_the_footer_text_colour_applies_to_every_footer_line(): void
     {
         $html = $this->renderVerify([
             'footer_text_color' => '#112233',
@@ -175,8 +179,8 @@ class SiteEmailButtonSizeTest extends TestCase
             'hidden_blocks'     => [],
         ]);
 
-        // note + address/contact + copyright
-        $this->assertSame(3, substr_count($html, 'color:#112233'));
+        // note + operated-by + address/contact + copyright
+        $this->assertSame(4, substr_count($html, 'color:#112233'));
     }
 
     /** Unset keeps the grey these lines have always rendered at. */

@@ -68,7 +68,12 @@ class SubscriptionEmailTemplateTest extends TestCase
         $this->assertStringContainsString('bgcolor="#0e8f4f"', $html);
         $this->assertStringContainsString('font-size:18px', $html);
         // The label goes through placeholder substitution like any other copy.
-        $this->assertStringContainsString('Claim your '.$site->name.' bonus', $html);
+        //
+        // e() the name, don't interpolate it raw: the factory's company names
+        // include apostrophes ("Rath-O'Kon"), which the template escapes to
+        // `&#039;` — so a raw expectation passed or failed depending on which
+        // name faker happened to pick.
+        $this->assertStringContainsString('Claim your '.e($site->name).' bonus', $html);
     }
 
     public function test_half_a_button_renders_nothing(): void
