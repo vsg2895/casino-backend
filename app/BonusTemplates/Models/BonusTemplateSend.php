@@ -171,12 +171,17 @@ class BonusTemplateSend extends Model
     }
 
     /**
-     * Inclusive from 00:00 of the given day IN THE OPERATOR'S ZONE.
+     * Inclusive from the start of the given moment IN THE OPERATOR'S ZONE.
+     *
+     * A whole day for a bare date, a whole minute when a time is given — the
+     * screen's pickers send `YYYY-MM-DDTHH:mm`, because a campaign that sweeps
+     * every few minutes produces far too many rows for a day to narrow.
+     * {@see DayWindow} owns both rules.
      *
      * Filters on `created_at`, not `sent_at`: a queued or failed row has no
-     * `sent_at`, and a date filter that silently drops every row the operator
-     * is looking for is worse than no filter. `created_at` is when the attempt
-     * was made, which is the question being asked.
+     * `sent_at`, and a filter that silently drops every row the operator is
+     * looking for is worse than no filter. `created_at` is when the attempt was
+     * made, which is the question being asked.
      *
      * @param  Builder<self>  $query
      */
@@ -209,16 +214,24 @@ class BonusTemplateSend extends Model
         return $query->orderByDesc('id');
     }
 
-    /** A `Y-m-d` query-string value, or null when it is not one. */
+    /**
+     * A non-empty query-string value, or null.
+     *
+     * Deliberately NOT a format check any more. It used to insist on `Y-m-d`,
+     * which silently dropped the `YYYY-MM-DDTHH:mm` the pickers now send —
+     * the filter would have appeared to work while ignoring the bound. One
+     * validator, {@see DayWindow}, which yields no bound for anything it cannot
+     * read; two would be two chances to disagree.
+     */
     private static function dayString(mixed $value): ?string
     {
-        if (! is_string($value)) {
+        if (! is_scalar($value)) {
             return null;
         }
 
-        $value = trim($value);
+        $value = trim((string) $value);
 
-        return preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $value) === 1 ? $value : null;
+        return $value === '' ? null : $value;
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support\Phone;
 
+use App\Support\DayWindow;
 use Carbon\CarbonInterface;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -65,6 +66,22 @@ final readonly class PhoneAudienceFilter
     public ?string $search;
 
     /**
+     * The operator's IANA zone. EVERY mode is resolved on it.
+     *
+     * `on` / `before` / `after` / `range` are wall-clock values somebody typed,
+     * so they mean the zone they were typed in. The relative modes — today,
+     * yesterday, last week, last month, last quarter, last year — are cut from
+     * the calendar the operator is looking at, for the same reason: at 01:00 in
+     * Yerevan it is still yesterday in UTC, and "added today" has to mean the
+     * day the person pressing the button is actually having.
+     *
+     * Absent or unreadable falls back to UTC, which is what every one of these
+     * did before this existed — an old queued payload or a script that sends no
+     * `tz` keeps exactly its old answer.
+     */
+    public ?string $timezone;
+
+    /**
      * Every value is normalised HERE, in the constructor, so the invariant holds
      * for every construction path rather than only for the named constructors
      * below.
@@ -89,11 +106,13 @@ final readonly class PhoneAudienceFilter
         ?string $dateTo = null,
         ?int $limit = null,
         ?string $search = null,
+        ?string $timezone = null,
     ) {
         $this->mode = $mode !== null && in_array($mode, self::MODES, true) ? $mode : null;
         $this->dateFrom = self::normaliseDate($dateFrom);
         $this->dateTo = self::normaliseDate($dateTo);
         $this->limit = $limit !== null && $limit > 0 ? $limit : null;
+        $this->timezone = $timezone !== null && DayWindow::isValidTimezone($timezone) ? $timezone : null;
 
         $search = $search === null ? '' : trim($search);
         $this->search = $search === '' ? null : $search;
@@ -110,6 +129,7 @@ final readonly class PhoneAudienceFilter
             dateTo: self::stringOrNull($request->query('date_to')),
             limit: $limit > 0 ? $limit : null,
             search: self::stringOrNull($request->query('search')),
+            timezone: self::stringOrNull($request->query('tz')),
         );
     }
 
@@ -128,6 +148,9 @@ final readonly class PhoneAudienceFilter
             dateTo: self::stringOrNull($data['date_to'] ?? null),
             limit: $limit,
             search: self::stringOrNull($data['search'] ?? null),
+            // Absent in a payload written before this key existed — null, which
+            // is UTC, which is what that payload was queued meaning.
+            timezone: self::stringOrNull($data['tz'] ?? null),
         );
     }
 
@@ -151,6 +174,7 @@ final readonly class PhoneAudienceFilter
             'date_to'   => $this->dateTo,
             'limit'     => $this->limit,
             'search'    => $this->search,
+            'tz'        => $this->timezone,
         ];
     }
 
@@ -164,9 +188,13 @@ final readonly class PhoneAudienceFilter
      * The inclusive [start, end] window on created_at, or null when no date
      * constraint applies.
      *
-     * Always spans whole days — start-of-day to end-of-day — so a number added at
-     * 09:00 is never excluded by a filter expressed as a date. Same rule as
-     * the sign-up windows email schedules used before they moved to count + cooldown.
+     * A date spans the whole day — so a number added at 09:00 is never excluded
+     * by a filter expressed as a date — and a date WITH a time spans that whole
+     * minute. The unit is whatever the operator actually gave, which is the one
+     * rule that makes `from = to = 23:15` select the 23:15 run rather than
+     * nothing. {@see DayWindow} owns it, and places both in {@see $timezone}.
+     *
+     * Relative modes are cut from the operator's calendar; see `$timezone`.
      *
      * Open-ended modes ("before" / "after") return null on the side that is
      * unbounded, so callers must handle a null endpoint.
@@ -187,31 +215,58 @@ final readonly class PhoneAudienceFilter
             return null;
         }
 
-        return match ($this->mode) {
-            self::MODE_TODAY        => [$now->copy()->startOfDay(), $now->copy()->endOfDay()],
-            self::MODE_YESTERDAY    => [$now->copy()->subDay()->startOfDay(), $now->copy()->subDay()->endOfDay()],
-            self::MODE_LAST_WEEK    => [$now->copy()->subWeek()->startOfWeek(), $now->copy()->subWeek()->endOfWeek()],
-            self::MODE_LAST_MONTH   => [$now->copy()->subMonthNoOverflow()->startOfMonth(), $now->copy()->subMonthNoOverflow()->endOfMonth()],
-            self::MODE_LAST_QUARTER => [$now->copy()->subQuarterNoOverflow()->startOfQuarter(), $now->copy()->subQuarterNoOverflow()->endOfQuarter()],
-            self::MODE_LAST_YEAR    => [$now->copy()->subYear()->startOfYear(), $now->copy()->subYear()->endOfYear()],
+        /*
+         * THE SAME INSTANT, READ ON THE OPERATOR'S CLOCK.
+         *
+         * Not a different moment — `setTimezone()` re-expresses `$now`, it does
+         * not move it. What changes is which calendar day, week, month and
+         * quarter that instant falls in, and those are exactly what the
+         * boundaries below are cut from.
+         *
+         * It matters most in the hours where the two clocks disagree about the
+         * date: at 01:00 in Yerevan it is still yesterday in UTC, so "added
+         * today" used to mean the day the admin had already stopped calling
+         * today. Same story at every month and quarter edge.
+         *
+         * Each bound is converted back with ->utc() before it leaves, because
+         * the query grammar formats a bound in whatever zone it carries — a
+         * Carbon still set to Asia/Yerevan would bind its local wall-clock as
+         * though it were UTC, which is a four-hour error in the one direction
+         * nothing downstream could detect.
+         */
+        $clock = $this->timezone === null ? $now : $now->copy()->setTimezone($this->timezone);
 
-            self::MODE_ON     => [$this->from()->startOfDay(), $this->from()->endOfDay()],
-            // "Before" and "after" exclude the named day itself, which is what an
-            // admin means by it: "before 1 March" is not "including 1 March".
-            //
-            // Both endpoints are expressed as a whole-day boundary rather than by
-            // stepping one second off the adjacent day. That is not cosmetic:
-            // Carbon's endOfDay() carries .999999 microseconds, so the obvious
-            // `endOfDay()->addSecond()` lands on 00:00:00.999999 — and because
-            // MySQL DATETIME stores no microseconds, every row created in the
-            // first second of that day would fail the `>=` and be silently
-            // dropped from the audience.
-            self::MODE_BEFORE => [null, $this->from()->subDay()->endOfDay()],
-            self::MODE_AFTER  => [$this->from()->addDay()->startOfDay(), null],
+        /** @var callable(CarbonInterface, CarbonInterface): array{0: CarbonInterface, 1: CarbonInterface} $window */
+        $window = static fn (CarbonInterface $start, CarbonInterface $end): array => [$start->utc(), $end->utc()];
+
+        return match ($this->mode) {
+            self::MODE_TODAY        => $window($clock->copy()->startOfDay(), $clock->copy()->endOfDay()),
+            self::MODE_YESTERDAY    => $window($clock->copy()->subDay()->startOfDay(), $clock->copy()->subDay()->endOfDay()),
+            self::MODE_LAST_WEEK    => $window($clock->copy()->subWeek()->startOfWeek(), $clock->copy()->subWeek()->endOfWeek()),
+            self::MODE_LAST_MONTH   => $window($clock->copy()->subMonthNoOverflow()->startOfMonth(), $clock->copy()->subMonthNoOverflow()->endOfMonth()),
+            self::MODE_LAST_QUARTER => $window($clock->copy()->subQuarterNoOverflow()->startOfQuarter(), $clock->copy()->subQuarterNoOverflow()->endOfQuarter()),
+            self::MODE_LAST_YEAR    => $window($clock->copy()->subYear()->startOfYear(), $clock->copy()->subYear()->endOfYear()),
+
+            self::MODE_ON     => [$this->startOf($this->dateFrom), $this->endOf($this->dateFrom)],
+            /*
+             * "Before" and "after" exclude the named unit itself, which is what
+             * an admin means by it: "before 1 March" is not "including 1 March",
+             * and "after 23:15" is not "including the 23:15 run".
+             *
+             * Neither endpoint is `endOf…()->addSecond()`. That is not cosmetic:
+             * Carbon's endOfDay() carries .999999 microseconds, so the obvious
+             * form lands on 00:00:00.999999 — and because MySQL DATETIME stores
+             * no microseconds, every row created in that first second would fail
+             * the `>=` and be silently dropped from the audience. The two
+             * boundaries below are built from the START of a unit instead, which
+             * cannot carry one.
+             */
+            self::MODE_BEFORE => [null, $this->startOf($this->dateFrom)?->copy()->subSecond()],
+            self::MODE_AFTER  => [DayWindow::afterUtc($this->dateFrom, $this->timezone), null],
             self::MODE_RANGE  => [
-                $this->from()->startOfDay(),
+                $this->startOf($this->dateFrom),
                 // A range with no end is open-ended rather than a one-day range.
-                $this->dateTo === null ? null : $this->to()->endOfDay(),
+                $this->dateTo === null ? null : $this->endOf($this->dateTo),
             ],
 
             default => null,
@@ -225,18 +280,22 @@ final readonly class PhoneAudienceFilter
 
         $parts[] = match ($this->mode) {
             null                    => 'all numbers',
-            self::MODE_TODAY        => 'added today',
-            self::MODE_YESTERDAY    => 'added yesterday',
-            self::MODE_LAST_WEEK    => 'added last week',
-            self::MODE_LAST_MONTH   => 'added last month',
-            self::MODE_LAST_QUARTER => 'added last quarter',
-            self::MODE_LAST_YEAR    => 'added last year',
-            self::MODE_ON           => "added on {$this->dateFrom}",
-            self::MODE_BEFORE       => "added before {$this->dateFrom}",
-            self::MODE_AFTER        => "added after {$this->dateFrom}",
-            self::MODE_RANGE        => $this->dateTo === null
-                ? "added from {$this->dateFrom}"
-                : "added {$this->dateFrom} → {$this->dateTo}",
+            // The zone is named on these too, now that it decides which day
+            // "today" is. An admin sending at 01:00 deserves to see which
+            // calendar the audience was cut from.
+            self::MODE_TODAY        => 'added today' . $this->zoneSuffix(),
+            self::MODE_YESTERDAY    => 'added yesterday' . $this->zoneSuffix(),
+            self::MODE_LAST_WEEK    => 'added last week' . $this->zoneSuffix(),
+            self::MODE_LAST_MONTH   => 'added last month' . $this->zoneSuffix(),
+            self::MODE_LAST_QUARTER => 'added last quarter' . $this->zoneSuffix(),
+            self::MODE_LAST_YEAR    => 'added last year' . $this->zoneSuffix(),
+            self::MODE_ON           => 'added on ' . $this->readable($this->dateFrom) . $this->zoneSuffix(),
+            self::MODE_BEFORE       => 'added before ' . $this->readable($this->dateFrom) . $this->zoneSuffix(),
+            self::MODE_AFTER        => 'added after ' . $this->readable($this->dateFrom) . $this->zoneSuffix(),
+            self::MODE_RANGE        => ($this->dateTo === null
+                ? 'added from ' . $this->readable($this->dateFrom)
+                : 'added ' . $this->readable($this->dateFrom) . ' → ' . $this->readable($this->dateTo))
+                . $this->zoneSuffix(),
             default                 => 'all numbers',
         };
 
@@ -251,22 +310,56 @@ final readonly class PhoneAudienceFilter
         return implode(', ', $parts);
     }
 
-    private function from(): CarbonInterface
+    /** `2026-12-09T23:15` reads as `2026-12-09 23:15` to a human. */
+    private function readable(?string $value): string
     {
-        return Carbon::parse((string) $this->dateFrom);
-    }
-
-    private function to(): CarbonInterface
-    {
-        return Carbon::parse((string) $this->dateTo);
+        return str_replace('T', ' ', (string) $value);
     }
 
     /**
-     * A Y-m-d date, or null when the value is not one.
+     * The zone, named, on every window it was resolved in.
      *
-     * Strict: `Carbon::parse()` would happily read "next tuesday" or "0000-00-00"
-     * and turn a typo into a real audience. Round-tripping through the exact
-     * format is what rejects those.
+     * This string is the send confirmation an admin reads before pressing the
+     * button, and the log line left behind afterwards. "added on 2026-12-09" is
+     * ambiguous by exactly the number of hours that makes two people disagree
+     * about who was messaged; naming the zone costs nothing and settles it.
+     */
+    private function zoneSuffix(): string
+    {
+        return $this->timezone === null ? '' : " ({$this->timezone})";
+    }
+
+    /**
+     * The first instant of a stored value, in the operator's zone, as UTC.
+     *
+     * Replaces a bare `Carbon::parse()`, which read the value in the SERVER
+     * zone — so an operator four hours east asking for "added on the 9th" was
+     * handed the server's 9th, four hours off their own.
+     */
+    private function startOf(?string $value): ?CarbonInterface
+    {
+        return DayWindow::startUtc($value, $this->timezone);
+    }
+
+    /** The last instant of a stored value, same rules. */
+    private function endOf(?string $value): ?CarbonInterface
+    {
+        return DayWindow::endUtc($value, $this->timezone);
+    }
+
+    /**
+     * A `Y-m-d` date, or a `Y-m-d\TH:i` moment, or null when it is neither.
+     *
+     * Strict, and that strictness is the point: `Carbon::parse()` would happily
+     * read "next tuesday" or "0000-00-00" and turn a typo into a real audience
+     * that then gets messaged. Round-tripping through the exact format is what
+     * rejects those.
+     *
+     * It used to TRUNCATE anything past the tenth character, because every
+     * window spanned whole days. It no longer does — the screen's pickers carry
+     * a clock now, and silently dropping it would have sent to the whole day
+     * while the admin believed they had selected one minute. Seconds are kept
+     * when given; `T` and a space are both accepted and stored as `T`.
      */
     private static function normaliseDate(mixed $value): ?string
     {
@@ -274,20 +367,22 @@ final readonly class PhoneAudienceFilter
             return null;
         }
 
-        $raw = trim($value);
+        $raw = str_replace(' ', 'T', trim($value));
 
-        // Accept a full ISO timestamp too — date pickers commonly send one — but
-        // keep only the date part, since every window spans whole days.
-        if (strlen($raw) > 10) {
-            $raw = substr($raw, 0, 10);
+        foreach (['!Y-m-d', '!Y-m-d\TH:i', '!Y-m-d\TH:i:s'] as $format) {
+            try {
+                $parsed = Carbon::createFromFormat($format, $raw);
+            } catch (\Throwable) {
+                continue;
+            }
+
+            // The round trip: `2026-02-31` parses by rolling over into March,
+            // and reformatting is what catches that it was never that date.
+            if ($parsed !== false && $parsed->format(str_replace('!', '', $format)) === $raw) {
+                return $raw;
+            }
         }
 
-        try {
-            $date = Carbon::createFromFormat('!Y-m-d', $raw);
-        } catch (\Throwable) {
-            return null;
-        }
-
-        return $date !== false && $date->format('Y-m-d') === $raw ? $raw : null;
+        return null;
     }
 }

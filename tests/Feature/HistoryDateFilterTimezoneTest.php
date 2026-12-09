@@ -32,6 +32,16 @@ use Tests\TestCase;
  * not to their 19th — plus, for each screen, that no timezone still means UTC,
  * because that is what keeps every existing caller working.
  *
+ * ── And the same windows now accept a TIME ──────────────────────────────────
+ *
+ * A whole day stopped being a useful narrowing on lists that are mailed
+ * repeatedly: "sent on the 20th" is most of the list, and the real question is
+ * which RUN. So every one of these windows also takes `YYYY-MM-DDTHH:mm` and
+ * bounds that minute, still in the operator's zone. Both rules live in
+ * {@see \App\Support\DayWindow}; each screen is checked for both here,
+ * because a screen that silently ignored the time would look like it was
+ * working.
+ *
  * @see UniOneReceiverDateFilterTest
  * @see ForumArticleDateFilterTest
  */
@@ -128,6 +138,50 @@ class HistoryDateFilterTimezoneTest extends TestCase
         );
     }
 
+    /**
+     * The same window, narrowed to the minute the operator is looking at.
+     *
+     * Shared for the same reason as the day assertions: one rule, four screens,
+     * and four copies would be four chances for one of them to drift.
+     */
+    private function assertWindowCanNarrowToOneMinute(string $url, string $fromKey, string $toKey): void
+    {
+        // 00:30 on the operator's 20th. Both ends the SAME minute — the obvious
+        // way to ask for one run, and it has to find the row rather than
+        // nothing, which is what a half-open or exact-second bound would give.
+        $this->assertSame(
+            1,
+            $this->total($url, [$fromKey => '2026-10-20T00:30', $toKey => '2026-10-20T00:30', 'tz' => self::TZ]),
+            "{$url}: a one-minute window must find the row inside it",
+        );
+
+        $this->assertSame(
+            0,
+            $this->total($url, [$fromKey => '2026-10-20T00:31', 'tz' => self::TZ]),
+            "{$url}: a minute later is after this row, so it must be excluded",
+        );
+
+        $this->assertSame(
+            0,
+            $this->total($url, [$toKey => '2026-10-20T00:29', 'tz' => self::TZ]),
+            "{$url}: a minute earlier is before this row",
+        );
+
+        // The time is read in the operator's zone, not the server's — the whole
+        // reason `tz` travels with the filter.
+        $this->assertSame(
+            0,
+            $this->total($url, [$fromKey => '2026-10-20T00:30', $toKey => '2026-10-20T00:30', 'tz' => 'UTC']),
+            "{$url}: 00:30 UTC is three hours after 00:30 in the operator's zone",
+        );
+
+        $this->assertSame(
+            1,
+            $this->total($url, [$fromKey => '2026-10-19T21:30', $toKey => '2026-10-19T21:30', 'tz' => 'UTC']),
+            "{$url}: and in UTC the same row is found at 21:30 on the 19th",
+        );
+    }
+
     public function test_verify_email_history_follows_the_operators_day(): void
     {
         VerifyEmailSend::create([
@@ -138,6 +192,7 @@ class HistoryDateFilterTimezoneTest extends TestCase
         ]);
 
         $this->assertWindowFollowsTheOperator('/api/v1/admin/verify-email-sends', 'sent_from', 'sent_to');
+        $this->assertWindowCanNarrowToOneMinute('/api/v1/admin/verify-email-sends', 'sent_from', 'sent_to');
     }
 
     public function test_post_verification_history_follows_the_operators_day(): void
@@ -151,6 +206,7 @@ class HistoryDateFilterTimezoneTest extends TestCase
         ]);
 
         $this->assertWindowFollowsTheOperator('/api/v1/admin/verification-promotion/history', 'sent_from', 'sent_to');
+        $this->assertWindowCanNarrowToOneMinute('/api/v1/admin/verification-promotion/history', 'sent_from', 'sent_to');
     }
 
     public function test_warmup_history_follows_the_operators_day(): void
@@ -158,6 +214,7 @@ class HistoryDateFilterTimezoneTest extends TestCase
         $this->warmupRecipient('reader@example.test', $this->instant);
 
         $this->assertWindowFollowsTheOperator('/api/v1/admin/warmup-emails/history', 'sent_from', 'sent_to');
+        $this->assertWindowCanNarrowToOneMinute('/api/v1/admin/warmup-emails/history', 'sent_from', 'sent_to');
     }
 
     public function test_mailgun_receivers_follow_the_operators_day(): void
@@ -166,6 +223,7 @@ class HistoryDateFilterTimezoneTest extends TestCase
         $receiver->forceFill(['last_sent_at' => $this->instant])->save();
 
         $this->assertWindowFollowsTheOperator('/api/v1/admin/mailgun-receivers', 'last_sent_from', 'last_sent_to');
+        $this->assertWindowCanNarrowToOneMinute('/api/v1/admin/mailgun-receivers', 'last_sent_from', 'last_sent_to');
     }
 
     public function test_warmups_upper_bound_still_covers_its_whole_day(): void

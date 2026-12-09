@@ -112,12 +112,27 @@ class ScheduleSendHistoryController extends Controller
                 $this->oneOf($request, 'status', ScheduleSendHistory::STATUSES),
                 fn (Builder $q, string $status) => $q->where('status', $status),
             )
+            /*
+             * The window, against the SENT instant.
+             *
+             * `from`/`to` are a date, optionally with a time — the screen's
+             * pickers are `datetime-local`, so an operator can narrow to the
+             * minute a campaign ran. Both are read in the operator's own zone
+             * (`tz`), which is the same zone the Sent column is rendered in, so
+             * what they type matches what they are looking at.
+             *
+             * Worth knowing when reading these rows: a schedule's configured
+             * `time` is SERVER time (app.timezone, UTC), while everything here
+             * is the operator's. A campaign set to run at 19:15 appears at
+             * 23:15 for an operator in Asia/Yerevan, and 23:15 is what this
+             * filter wants.
+             */
             ->when(
-                DayWindow::startUtc($this->day($request->query('from')), $tz),
+                DayWindow::startUtc($this->boundary($request->query('from')), $tz),
                 fn (Builder $q, $from) => $q->where('sent_at', '>=', $from),
             )
             ->when(
-                DayWindow::endUtc($this->day($request->query('to')), $tz),
+                DayWindow::endUtc($this->boundary($request->query('to')), $tz),
                 fn (Builder $q, $to) => $q->where('sent_at', '<=', $to),
             )
             ->when($this->searchTerm($request), fn (Builder $q, string $term) => $q->where('email', 'like', $term . '%'))
@@ -138,7 +153,14 @@ class ScheduleSendHistoryController extends Controller
         return in_array($value, $allowed, true) ? $value : null;
     }
 
-    private function day(mixed $value): ?string
+    /**
+     * A `from`/`to` query value, or null when it is blank.
+     *
+     * Everything else about it — date vs date-and-time, and what is not a
+     * boundary at all — is {@see DayWindow}'s to decide, so the two endpoints
+     * that share this builder cannot disagree about a value.
+     */
+    private function boundary(mixed $value): ?string
     {
         $value = trim((string) $value);
 

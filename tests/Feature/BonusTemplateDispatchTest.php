@@ -42,6 +42,27 @@ class BonusTemplateDispatchTest extends TestCase
     {
         parent::setUp();
 
+        /*
+         * THE CLOCK IS FROZEN BEFORE ANY FIXTURE IS BUILT, and this is not
+         * tidiness — without it this class passes or fails depending on the
+         * time of day it is run at.
+         *
+         * `template()` calls `activate()`, which stamps `activated_at = now`,
+         * and that timestamp is the backfill floor: with the backlog switch
+         * off, a recipient whose anchor is older than `activated_at` minus the
+         * delay is deliberately skipped. A test that builds its template at the
+         * real wall-clock and only then travels to a fixed run instant is
+         * therefore comparing a FIXED anchor against a MOVING floor. Most of
+         * these use an anchor of 10:00 and a one-day delay, so they passed all
+         * morning and began failing at 10:00 UTC — which is exactly how they
+         * were caught, hours after they were written.
+         *
+         * Freezing here puts the floor at a known instant for every test in the
+         * class. The per-test `travelTo()` calls still move forward from it and
+         * are unaffected; `travelBack()` runs in Laravel's own tearDown.
+         */
+        $this->travelTo(Carbon::parse('2026-12-08 00:00:00'));
+
         // The transport this feature sends through. Without it
         // SendgridEnvTransportProvider throws by design ("SENDGRID_API_KEY is
         // not set"), the job records `transport unavailable`, and nothing is

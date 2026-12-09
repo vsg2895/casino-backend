@@ -276,6 +276,10 @@ Route::prefix('v1')->group(function () {
         // The create screen's live preview: no template exists yet, so the
         // snapshot is read fresh from the chosen bonus.
         Route::post('bonus-templates/preview', [BonusTemplateController::class, 'previewDraft']);
+        // And its test send, for the same reason: everything worth checking
+        // before a campaign is committed should be checkable before it is
+        // committed. Writes nothing to the send log, like every test here.
+        Route::post('bonus-templates/test', [BonusTemplateController::class, 'sendTestDraft']);
 
         /*
          * The send log. One listing serves both the global history and a single

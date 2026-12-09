@@ -117,7 +117,9 @@ class VerifyEmailSend extends Model
     }
 
     /**
-     * Inclusive from 00:00:00 of the given day, IN THE OPERATOR'S ZONE.
+     * Inclusive from 00:00:00 of the given day, IN THE OPERATOR'S ZONE. A TIME may be given too
+     * (`YYYY-MM-DDTHH:mm`), and then the bound is that minute rather than that
+     * day — {@see \App\Support\DayWindow} owns both rules.
      *
      * `$timezone` is the caller's IANA zone. Absent — an old client, a script,
      * a curl by hand — falls back to UTC, which is exactly what this scope did
@@ -132,7 +134,9 @@ class VerifyEmailSend extends Model
     }
 
     /**
-     * Inclusive to 23:59:59 of the given day, IN THE OPERATOR'S ZONE.
+     * Inclusive to 23:59:59 of the given day, IN THE OPERATOR'S ZONE. A TIME may be given too
+     * (`YYYY-MM-DDTHH:mm`), and then the bound is that minute rather than that
+     * day — {@see \App\Support\DayWindow} owns both rules.
      *
      * Same contract as {@see self::scopeSentFrom()}: absent `$timezone` means
      * UTC, i.e. the previous behaviour.

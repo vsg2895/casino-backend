@@ -132,6 +132,36 @@ class ForumArticleDateFilterTest extends TestCase
         $this->assertSame(1, $this->total(['from' => '2026-10-20', 'to' => '2026-10-20', 'tz' => self::TZ]));
     }
 
+    public function test_the_window_narrows_to_one_minute(): void
+    {
+        $this->actingAsAdmin();
+        $this->lateEveningArticle();
+
+        // 00:30 on the operator's 20th. A busy board posts many times a day, so
+        // the day is rarely the question; the minute is.
+        $this->assertSame(
+            1,
+            $this->total(['from' => '2026-10-20T00:30', 'to' => '2026-10-20T00:30', 'tz' => self::TZ]),
+            'both ends on the same minute must find the post inside it',
+        );
+
+        $this->assertSame(
+            0,
+            $this->total(['from' => '2026-10-20T00:31', 'tz' => self::TZ]),
+            'a minute later is after this post',
+        );
+
+        // The time is read in the operator's zone, not the server's.
+        $this->assertSame(
+            0,
+            $this->total(['from' => '2026-10-20T00:30', 'to' => '2026-10-20T00:30', 'tz' => 'UTC']),
+        );
+        $this->assertSame(
+            1,
+            $this->total(['from' => '2026-10-19T21:30', 'to' => '2026-10-19T21:30', 'tz' => 'UTC']),
+        );
+    }
+
     public function test_without_a_timezone_the_bounds_stay_utc(): void
     {
         // The fallback is what keeps every existing caller behaving as before.

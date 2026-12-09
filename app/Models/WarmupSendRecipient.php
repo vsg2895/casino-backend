@@ -130,7 +130,9 @@ class WarmupSendRecipient extends Model
 
     /**
      * Lower bound of the `sent_at` history filter, inclusive from midnight
-     * IN THE OPERATOR'S ZONE.
+     * IN THE OPERATOR'S ZONE. A TIME may be given too
+     * (`YYYY-MM-DDTHH:mm`), and then the bound is that minute rather than that
+     * day — {@see \App\Support\DayWindow} owns both rules.
      *
      * `$timezone` is the caller's IANA zone; absent falls back to UTC, which is
      * exactly what this scope did before. See App\Support\DayWindow.

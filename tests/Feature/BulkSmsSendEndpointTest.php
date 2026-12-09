@@ -8,6 +8,7 @@ use App\Jobs\SendBulkSmsJob;
 use App\Models\NewsletterBasedOnPhone;
 use App\Models\TwilioConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Tests\Concerns\InteractsWithSites;
@@ -102,5 +103,67 @@ class BulkSmsSendEndpointTest extends TestCase
         ]);
         Bus::assertDispatched(SendBulkSmsJob::class);
         $this->assertFalse(Cache::lock(SendBulkSmsJob::runLockKey(), 900)->get());
+    }
+
+    public function test_a_window_may_name_a_minute_in_the_operators_zone(): void
+    {
+        $this->actingAsAdmin();
+
+        // 19:15 and 19:20 UTC are 23:15 and 23:20 for an operator in Yerevan.
+        $added = function (string $phone, string $utc): void {
+            NewsletterBasedOnPhone::create(['phone' => $phone])
+                ->forceFill(['created_at' => Carbon::parse($utc, 'UTC')])->save();
+        };
+
+        $added('+15005550001', '2026-12-09 19:15:40');
+        $added('+15005550002', '2026-12-09 19:20:00');
+
+        /*
+         * One batch, not one day. The confirmation string is asserted too,
+         * because it is what the admin reads before pressing send and what the
+         * log keeps afterwards — it has to name the zone the window was
+         * resolved in, or two people can read the same line and disagree about
+         * who was messaged.
+         */
+        $this->send($this->config(), [
+            'mode'      => 'on',
+            'date_from' => '2026-12-09T23:15',
+            'tz'        => 'Asia/Yerevan',
+        ])
+            ->assertStatus(202)
+            ->assertJsonPath('recipients', 1)
+            ->assertJsonPath('filters', 'added on 2026-12-09 23:15 (Asia/Yerevan)');
+    }
+
+    public function test_a_date_with_no_time_still_selects_the_whole_local_day(): void
+    {
+        $this->actingAsAdmin();
+
+        // 20:30 UTC on the 9th is 00:30 on the 10th for the operator.
+        NewsletterBasedOnPhone::create(['phone' => '+15005550001'])
+            ->forceFill(['created_at' => Carbon::parse('2026-12-09 20:30:00', 'UTC')])->save();
+
+        $this->send($this->config(), ['mode' => 'on', 'date_from' => '2026-12-10', 'tz' => 'Asia/Yerevan'])
+            ->assertStatus(202)
+            ->assertJsonPath('recipients', 1);
+    }
+
+    public function test_a_date_that_is_not_one_is_refused_before_anything_is_queued(): void
+    {
+        $this->actingAsAdmin();
+        NewsletterBasedOnPhone::create(['phone' => '+15005550001']);
+
+        // The send path refuses what the listing merely ignores: here a bad
+        // value would otherwise degrade to "no date constraint", which is the
+        // whole list.
+        $this->send($this->config(), ['mode' => 'on', 'date_from' => 'next tuesday'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('date_from');
+
+        $this->send($this->config(), ['mode' => 'on', 'date_from' => '2026-12-09', 'tz' => 'Mars/Olympus'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('tz');
+
+        Bus::assertNotDispatched(SendBulkSmsJob::class);
     }
 }

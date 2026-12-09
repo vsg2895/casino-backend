@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\BonusTemplates\Mail\BonusTemplateEmail;
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Models\BonusTemplateSend;
 use App\BonusTemplates\Services\BonusSnapshot;
 use App\Models\{BonusCategory, Casino, Newsletter, Site, SitePromotionEmail, SpecialOffer};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Mail;
 use Tests\Concerns\InteractsWithSites;
 use Tests\TestCase;
 
@@ -463,8 +465,8 @@ class BonusTemplateAdminTest extends TestCase
         $site = $this->site();
         $id = $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site))->json('data.id');
 
-        // Mail::fake() is already in force (Tests\TestCase), so this exercises
-        // the sender without a transport.
+        // Tests\TestCase rewrites every configured transport to `array`, so
+        // this exercises the sender for real without anything leaving.
         $this->postJson("/api/v1/admin/bonus-templates/{$id}/test", ['to' => 'operator@example.com']);
 
         /*
@@ -474,6 +476,116 @@ class BonusTemplateAdminTest extends TestCase
          * would be one person quietly missing from a campaign.
          */
         $this->assertDatabaseCount('bonus_template_sends', 0);
+    }
+
+    /*
+     * ── Testing a campaign that does not exist yet ──────────────────────────
+     *
+     * The create screen's test send. Without it the only way to see a message
+     * in a real inbox is to create the campaign first, which leaves a
+     * half-finished row in the list every time somebody tries something out.
+     */
+
+    public function test_a_draft_can_be_test_sent_before_the_campaign_is_saved(): void
+    {
+        Mail::fake();
+
+        $site = $this->site();
+        $bonus = $this->bonus();
+
+        $this->postJson('/api/v1/admin/bonus-templates/test', [
+            ...$this->payload($site, ['bonus_id' => $bonus->id]),
+            'to' => 'operator@example.com',
+        ])->assertOk()->assertJsonPath('ok', true);
+
+        Mail::assertSent(BonusTemplateEmail::class, static fn (BonusTemplateEmail $mail): bool =>
+            $mail->hasTo('operator@example.com')
+            // Rendered from the draft on screen, not from anything stored.
+            && $mail->subjectLine === 'A bonus from Winpalack'
+            // And the bonus read FRESH: there is no frozen snapshot to read.
+            && str_contains($mail->body, 'RELOAD50'));
+
+        // Nothing was created. A test must not be a side door to a campaign.
+        $this->assertDatabaseCount('bonus_templates', 0);
+        $this->assertDatabaseCount('bonus_template_sends', 0);
+    }
+
+    public function test_a_draft_test_send_tolerates_a_half_written_draft(): void
+    {
+        Mail::fake();
+
+        $site = $this->site();
+
+        // No subject, no body, no bonus — deliberately allowed. This is how an
+        // operator checks the palette and footer in a real inbox before writing
+        // the copy, and activation is where finished copy is insisted on.
+        $this->postJson('/api/v1/admin/bonus-templates/test', [
+            'site_id'    => $site->id,
+            'from_email' => 'offers@' . $site->domain,
+            'to'         => 'operator@example.com',
+        ])->assertOk()->assertJsonPath('ok', true);
+
+        Mail::assertSent(BonusTemplateEmail::class);
+    }
+
+    public function test_a_draft_test_send_refuses_a_missing_from_address(): void
+    {
+        Mail::fake();
+
+        $site = $this->site();
+
+        /*
+         * The one field the preview leaves loose and this tightens: the pane
+         * renders a From line as it is typed, a transport cannot send without a
+         * real one. Refused here with a sentence rather than surfacing a
+         * transport exception the operator has to interpret.
+         */
+        $this->postJson('/api/v1/admin/bonus-templates/test', [
+            ...$this->payload($site, ['from_email' => '']),
+            'to' => 'operator@example.com',
+        ])->assertStatus(422)->assertJsonValidationErrors('from_email');
+
+        Mail::assertNothingSent();
+    }
+
+    public function test_a_draft_test_send_requires_a_recipient_and_a_brand(): void
+    {
+        Mail::fake();
+
+        $site = $this->site();
+
+        $this->postJson('/api/v1/admin/bonus-templates/test', $this->payload($site))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('to');
+
+        $this->postJson('/api/v1/admin/bonus-templates/test', [
+            'from_email' => 'offers@example.com',
+            'to'         => 'operator@example.com',
+        ])->assertStatus(422)->assertJsonValidationErrors('site_id');
+
+        Mail::assertNothingSent();
+    }
+
+    public function test_a_saved_campaigns_test_send_uses_the_stored_copy_not_the_posted_one(): void
+    {
+        Mail::fake();
+
+        $site = $this->site();
+        $id = $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site))->json('data.id');
+
+        /*
+         * The saved endpoint reads the row, so a body posted alongside the
+         * address is ignored. That is why the editor's dialog says unsaved
+         * edits are not included rather than quietly testing them: a campaign
+         * mid-flight must be testable exactly as it is sending.
+         */
+        $this->postJson("/api/v1/admin/bonus-templates/{$id}/test", [
+            'to'      => 'operator@example.com',
+            'subject' => 'Something else entirely',
+        ])->assertOk();
+
+        Mail::assertSent(BonusTemplateEmail::class, static fn (BonusTemplateEmail $mail): bool =>
+            $mail->subjectLine === 'A bonus from Winpalack');
     }
 
     // ── Listing, options, history ───────────────────────────────────────────
@@ -575,6 +687,56 @@ class BonusTemplateAdminTest extends TestCase
         $this->getJson("/api/v1/admin/bonus-templates/history/count?bonus_template_id={$mine}")
             ->assertOk()
             ->assertExactJson(['total' => 1, 'sent' => 0, 'failed' => 1, 'queued' => 0]);
+    }
+
+    public function test_the_history_window_narrows_to_a_minute_in_the_operators_zone(): void
+    {
+        $site = $this->site();
+        $id = $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site))->json('data.id');
+
+        $attempt = function (string $email, string $utc) use ($id, $site): void {
+            Carbon::setTestNow(Carbon::parse($utc, 'UTC'));
+
+            BonusTemplateSend::create([
+                'bonus_template_id' => $id,
+                'recipient_type'    => BonusTemplateSend::TYPE_NEWSLETTER,
+                'email'             => $email,
+                'branding_site_id'  => $site->id,
+                'status'            => BonusTemplateSend::STATUS_SENT,
+            ]);
+
+            Carbon::setTestNow();
+        };
+
+        // 19:15 and 19:16 UTC are 23:15 and 23:16 for an operator in Yerevan.
+        $attempt('first@example.com', '2026-12-09 19:15:40');
+        $attempt('second@example.com', '2026-12-09 19:16:05');
+
+        /*
+         * The guard this exercises used to be a `^\d{4}-\d{2}-\d{2}$` regex,
+         * which would have dropped the value silently — the filter would have
+         * looked like it worked while returning the unfiltered log, which is the
+         * worst of the three possible outcomes.
+         */
+        $this->getJson(
+            "/api/v1/admin/bonus-templates/history?bonus_template_id={$id}"
+            . '&sent_from=2026-12-09T23:15&sent_to=2026-12-09T23:15&tz=Asia/Yerevan',
+        )
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.email', 'first@example.com');
+
+        // The badge quotes a number, so it narrows with the listing.
+        $this->getJson(
+            "/api/v1/admin/bonus-templates/history/count?bonus_template_id={$id}"
+            . '&sent_from=2026-12-09T23:15&sent_to=2026-12-09T23:15&tz=Asia/Yerevan',
+        )->assertJsonPath('total', 1);
+
+        // A bare date still means the whole local day: both rows.
+        $this->getJson(
+            "/api/v1/admin/bonus-templates/history/count?bonus_template_id={$id}"
+            . '&sent_from=2026-12-09&sent_to=2026-12-09&tz=Asia/Yerevan',
+        )->assertJsonPath('total', 2);
     }
 
     public function test_a_history_row_can_be_deleted(): void

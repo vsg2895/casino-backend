@@ -6,6 +6,7 @@ namespace App\BonusTemplates\Http\Controllers\Admin;
 
 use App\BonusTemplates\Http\Requests\PreviewBonusTemplateRequest;
 use App\BonusTemplates\Http\Requests\SendTestBonusTemplateRequest;
+use App\BonusTemplates\Http\Requests\SendTestDraftBonusTemplateRequest;
 use App\BonusTemplates\Http\Requests\StoreBonusTemplateRequest;
 use App\BonusTemplates\Http\Requests\UpdateBonusTemplateRequest;
 use App\BonusTemplates\Http\Resources\BonusOptionResource;
@@ -18,6 +19,7 @@ use App\Http\Controllers\Controller;
 use App\Models\SpecialOffer;
 use App\Models\SitePromotionEmail;
 use App\Models\Site;
+use App\Services\Mail\PromotionTestSendResult;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -331,18 +333,62 @@ class BonusTemplateController extends Controller
         BonusTemplate $bonusTemplate,
         BonusTemplateTestSender $tester,
     ): JsonResponse {
-        $result = $tester->send(
+        return $this->testResponse($tester->send(
             $bonusTemplate->load('site'),
             (string) $request->validated('to'),
             $request->validated('name') === null ? null : (string) $request->validated('name'),
-        );
+        ));
+    }
 
+    /**
+     * Send one test of a campaign that has NOT been saved — the create screen.
+     *
+     * The counterpart to {@see previewDraft()}, and it exists for the same
+     * reason: everything an operator needs to check before committing a
+     * campaign should be checkable before committing it. Without this, the only
+     * way to see the message in a real inbox is to create the campaign first,
+     * which leaves a half-finished row in the list every time somebody is only
+     * trying things out.
+     *
+     * The snapshot is read FRESH from the chosen bonus, exactly as the preview
+     * does and exactly as `store()` is about to — there is no frozen copy yet.
+     *
+     * Nothing is written to `bonus_template_sends`. That is true of every test
+     * send here and the reason lives on {@see BonusTemplateTestSender}, but it
+     * is worth saying twice for this one: a draft has no id, so a history row
+     * could not even be attributed to the campaign it came from.
+     */
+    public function sendTestDraft(
+        SendTestDraftBonusTemplateRequest $request,
+        BonusTemplateTestSender $tester,
+    ): JsonResponse {
+        $data = $request->validated();
+        $snapshot = BonusSnapshot::take($this->bonusFor($data['bonus_id'] ?? null));
+
+        return $this->testResponse($tester->send(
+            $this->draft($data, $snapshot),
+            (string) $data['to'],
+            ($data['name'] ?? null) === null ? null : (string) $data['name'],
+        ));
+    }
+
+    /**
+     * One response shape for both test endpoints.
+     *
+     * The three outcomes are deliberately different statuses: 422 when the
+     * message never left (nothing is configured, so the operator has something
+     * to fix here), 502 when it was handed to the provider and the provider
+     * refused it (nothing on this screen is wrong), and 200 with the credential
+     * fingerprint on success.
+     */
+    private function testResponse(PromotionTestSendResult $result): JsonResponse
+    {
         return response()->json(
             ['ok' => $result->ok, 'message' => $result->message],
             match (true) {
-                $result->ok    => 200,
+                $result->ok        => 200,
                 $result->attempted => 502,
-                default        => 422,
+                default            => 422,
             },
         );
     }

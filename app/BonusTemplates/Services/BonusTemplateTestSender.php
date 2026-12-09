@@ -16,8 +16,12 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * "Send test" for one bonus template: the template as it is SAVED, through the
- * transport the real send uses.
+ * "Send test" for one bonus template, through the transport the real send uses.
+ *
+ * Takes a SAVED template or an unsaved draft from the create screen — the only
+ * difference is which of them is passed in, because nothing here reads the id
+ * or touches the database. {@see identity()} is the one place that cares, and
+ * it only cares so the log stays readable.
  *
  * ── NOTHING IS RECORDED IN `bonus_template_sends` ──────────────────────────
  *
@@ -72,7 +76,7 @@ final class BonusTemplateTestSender
             $resolved = $this->mailers->resolve(EmailSchedule::PROVIDER_SENDGRID_ENV, null);
         } catch (PromotionMailerException $e) {
             Log::warning('Bonus template test email: transport unavailable', [
-                'bonus_template_id' => $template->id,
+                ...self::identity($template),
                 'to'                => $to,
                 'error'             => $e->getMessage(),
                 ...$credential,
@@ -99,7 +103,7 @@ final class BonusTemplateTestSender
             $sent = $resolved->mailer->to($to, $name)->send($mailable);
         } catch (Throwable $e) {
             Log::warning('Bonus template test email failed', [
-                'bonus_template_id' => $template->id,
+                ...self::identity($template),
                 'to'                => $to,
                 'from'              => $from,
                 'error'             => $e->getMessage(),
@@ -119,7 +123,7 @@ final class BonusTemplateTestSender
         // key is production sending with?", and that answer is worthless if it
         // is only recorded when things break. Fingerprint, never key material.
         Log::info('Bonus template test email sent', [
-            'bonus_template_id' => $template->id,
+            ...self::identity($template),
             'to'                => $to,
             'from'              => $from,
             'message_id'        => $messageId,
@@ -132,5 +136,21 @@ final class BonusTemplateTestSender
                 . ($messageId ? " — SendGrid id {$messageId}" : '')
                 . '. Not recorded in this campaign\'s history, so the address can still receive the real send.',
         );
+    }
+
+    /**
+     * Who the log line is about.
+     *
+     * A draft has no id, and a bare `bonus_template_id: null` reads as a bug
+     * rather than as "this was a test of something unsaved" — which matters,
+     * because this log is the only record a test send leaves anywhere.
+     *
+     * @return array<string, mixed>
+     */
+    private static function identity(BonusTemplate $template): array
+    {
+        return $template->exists
+            ? ['bonus_template_id' => $template->getKey()]
+            : ['bonus_template_id' => null, 'unsaved_draft' => true];
     }
 }

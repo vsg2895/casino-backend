@@ -125,6 +125,45 @@ class UniOneReceiverDateFilterTest extends TestCase
 
     // ── Backwards compatibility ──────────────────────────────────────────────
 
+    public function test_the_send_window_narrows_to_one_minute(): void
+    {
+        $this->actingAsAdmin();
+        $this->lateEveningSend();
+
+        /*
+         * The screen's "Last sent" pickers carry a time; "Added" above them
+         * does not, and that is deliberate — an address is added once, so its
+         * day identifies it, while a list is mailed over and over and the
+         * useful question is which RUN.
+         *
+         * Both ends the same minute, which must find the row rather than
+         * nothing.
+         */
+        $this->assertSame(
+            1,
+            $this->total(['sent_from' => '2026-10-20T00:30', 'sent_to' => '2026-10-20T00:30', 'tz' => self::TZ]),
+            'the minute the operator is looking at',
+        );
+
+        $this->assertSame(
+            0,
+            $this->total(['sent_from' => '2026-10-20T00:31', 'tz' => self::TZ]),
+            'a minute later is after this send',
+        );
+
+        $this->assertSame(
+            0,
+            $this->total(['sent_to' => '2026-10-20T00:29', 'tz' => self::TZ]),
+            'a minute earlier is before it',
+        );
+
+        // The "Added" window keeps working as a day, unchanged.
+        $this->assertSame(
+            1,
+            $this->total(['from' => '2026-10-20', 'to' => '2026-10-20', 'tz' => self::TZ]),
+        );
+    }
+
     public function test_without_a_timezone_the_bounds_stay_utc(): void
     {
         /*
