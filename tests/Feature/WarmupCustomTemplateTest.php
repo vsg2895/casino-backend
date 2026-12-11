@@ -157,9 +157,20 @@ class WarmupCustomTemplateTest extends TestCase
         $this->assertStringContainsString('link (https://example.com/a?b=1&c=2)', $text, 'links keep their address, unescaped');
         $this->assertStringNotContainsString('<p>', $text);
 
+        // The address's OWN one-click opt-out, advertised with the POST header
+        // so Gmail and Apple render their native button. It used to be a
+        // `mailto:` at the sending mailbox — which no provider can click on the
+        // recipient's behalf, and which took nobody off the warmup list. That
+        // is now only the fallback for a row whose token could not be resolved.
+        $token = WarmupEmail::query()->sole()->unsubscribe_token;
+
         $this->assertSame(
-            '<mailto:warm@example.com?subject=unsubscribe>',
+            '<'.url('/api/v1/warmup-unsubscribe/'.$token).'>',
             $email->getHeaders()->get('List-Unsubscribe')?->getBodyAsString(),
+        );
+        $this->assertSame(
+            'List-Unsubscribe=One-Click',
+            $email->getHeaders()->get('List-Unsubscribe-Post')?->getBodyAsString(),
         );
 
         $this->assertSame(

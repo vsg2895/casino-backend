@@ -60,6 +60,14 @@ class UniOneOutcomeService
 
         $updates = ['status' => $status, 'last_status' => $reason, 'retry_after' => null];
 
+        // Stamped once and never moved forward: a provider may legitimately
+        // resend the same signal, and the operator wants to know when the
+        // person opted out, not when the last webhook about it arrived. This is
+        // what gives the row a position in App\Services\UnsubscribeFeed.
+        if ($status === UniOneReceiver::STATUS_UNSUBSCRIBED && $receiver->unsubscribed_at === null) {
+            $updates['unsubscribed_at'] = $now;
+        }
+
         $receiver->forceFill($updates)->save();
 
         // Counters as atomic SQL, so two concurrent signals for the same address

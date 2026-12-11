@@ -110,26 +110,59 @@ final class WarmupMailResolver
      * puts on the wire is byte-for-byte what a real send of that template would
      * produce — which is the point: warming a mailbox with mail that looks
      * nothing like your real traffic teaches the receiving side nothing useful.
+     *
+     * ── $unsubscribeUrl — the address's OWN opt-out link ────────────────────
+     *
+     * Passed by {@see \App\Jobs\SendWarmupBatchJob} from the warmup row's
+     * token. Without it the promotion branch falls back to `previewMail()`,
+     * whose token is a fresh random string belonging to nobody — fine for the
+     * admin preview it was written for, and wrong on the wire: the footer link
+     * and the `List-Unsubscribe` header both resolved to nothing, so a seed
+     * mailbox that clicked "unsubscribe" stayed on the list and kept receiving
+     * warmup mail. An address that cannot opt out reports spam instead, which
+     * damages the very reputation a warmup run exists to build.
+     *
+     * The same URL serves both the visible link and the one-click POST target:
+     * the warmup opt-out route answers GET with a confirm page and POST by
+     * acting — see {@see \App\Models\Contracts\TokenAddressable::oneClickUrl()}.
+     *
+     * The branches other than promotion and custom keep `previewMail()`: they
+     * are not in {@see ALLOWED_TEMPLATES}, so no send can reach them, and
+     * minting a well-formed sample token is the right behaviour for the
+     * preview callers that can.
      */
-    public function build(string $type, Site $site, string $email, ?WarmupCustomContent $custom = null): Mailable&SenderOverridable
-    {
+    public function build(
+        string $type,
+        Site $site,
+        string $email,
+        ?WarmupCustomContent $custom = null,
+        ?string $unsubscribeUrl = null,
+    ): Mailable&SenderOverridable {
         return match ($type) {
             // The run's own content, read once per batch by the caller. Without it
             // there is nothing to send, which is a broken run rather than a reason
             // to fall back to some other template.
             self::TYPE_CUSTOM => $custom !== null
-                ? new WarmupCustomMessage($custom, $site->name)
+                ? new WarmupCustomMessage($custom, $site->name, $unsubscribeUrl)
                 : throw new InvalidArgumentException('A custom warmup send needs its subject and HTML.'),
             EmailTemplateCatalog::TYPE_SUBSCRIBE => $this->subscription->previewMail(
                 $site,
                 $this->template($site, $type, static fn (Site $s): Model => $s->emailTemplateOrDefault()),
                 $email,
             ),
-            EmailTemplateCatalog::TYPE_PROMOTION => $this->promotion->previewMail(
-                $site,
-                $this->template($site, $type, static fn (Site $s): Model => $s->promotionEmailOrDefault()),
-                $email,
-            ),
+            EmailTemplateCatalog::TYPE_PROMOTION => $unsubscribeUrl === null
+                ? $this->promotion->previewMail(
+                    $site,
+                    $this->template($site, $type, static fn (Site $s): Model => $s->promotionEmailOrDefault()),
+                    $email,
+                )
+                : $this->promotion->mailWithLinks(
+                    $site,
+                    $this->template($site, $type, static fn (Site $s): Model => $s->promotionEmailOrDefault()),
+                    $email,
+                    $unsubscribeUrl,
+                    $unsubscribeUrl,
+                ),
             EmailTemplateCatalog::TYPE_VERIFY => $this->verify->previewMail(
                 $site,
                 $this->template($site, $type, static fn (Site $s): Model => $s->verifyEmailOrDefault()),

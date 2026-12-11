@@ -133,7 +133,15 @@ class UniOneReceiverController extends Controller
             return match ($data['action']) {
                 'suppress' => $query->update(['status' => UniOneReceiver::STATUS_SUPPRESSED]),
                 'delete' => $query->delete(),
-                'status' => $query->update(['status' => $data['status']]),
+                // `unsubscribed_at` moves with the status, so the row has a
+                // place in the admin's opt-out feed (App\Services\UnsubscribeFeed)
+                // and loses it again when the operator puts the address back.
+                'status' => $query->update([
+                    'status'          => $data['status'],
+                    'unsubscribed_at' => $data['status'] === UniOneReceiver::STATUS_UNSUBSCRIBED
+                        ? DB::raw('COALESCE(unsubscribed_at, NOW())')
+                        : null,
+                ]),
             };
         });
 

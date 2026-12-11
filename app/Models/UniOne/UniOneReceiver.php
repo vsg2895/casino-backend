@@ -91,6 +91,10 @@ class UniOneReceiver extends Model
         return [
             'consent_at'      => 'datetime',
             'last_sent_at'    => 'datetime',
+            // When the address opted out. Set alongside `status`, never on its
+            // own — the status is what gates sends; this is what gives the row
+            // a place in the admin's opt-out feed.
+            'unsubscribed_at' => 'datetime',
             'retry_after'     => 'datetime',
             'send_count'      => 'integer',
             'bounce_count'    => 'integer',

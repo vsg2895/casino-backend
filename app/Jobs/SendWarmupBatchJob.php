@@ -167,7 +167,7 @@ class SendWarmupBatchJob implements ShouldQueue
         // history INSERT violate its foreign key and lose the whole buffer. A
         // missing address simply yields a null id — the denormalised `email`
         // column keeps the row readable either way. One indexed query per batch.
-        $ids = $this->resolveIds();
+        $rows = $this->resolveRows();
 
         // Pinned to SMTP by config, never to whatever admin_mailer happens to be.
         $mailer = Mail::mailer(config('warmup.mailer', 'smtp'));
@@ -240,7 +240,8 @@ class SendWarmupBatchJob implements ShouldQueue
             $mailable = null;
 
             try {
-                $mailable = $resolver->build($this->template, $site, $email, $custom)
+                $mailable = $resolver
+                    ->build($this->template, $site, $email, $custom, $rows[$email]['unsubscribe_url'] ?? null)
                     ->usingFromAddress($fromAddress);
 
                 $this->deliver($mailer, $mailable, $email, $limiter);
@@ -273,7 +274,7 @@ class SendWarmupBatchJob implements ShouldQueue
                 unset($mailable);
             }
 
-            $buffer[] = $this->row($email, $ids[$email] ?? null, $error);
+            $buffer[] = $this->row($email, $rows[$email]['id'] ?? null, $error);
 
             if (count($buffer) >= $flushSize) {
                 $this->flush($buffer);
@@ -288,7 +289,7 @@ class SendWarmupBatchJob implements ShouldQueue
         // Release what the loop no longer needs before the batch returns. A queue
         // worker keeps this process alive across many jobs, so anything still
         // referenced here is memory the NEXT batch starts with.
-        unset($buffer, $ids, $mailer);
+        unset($buffer, $rows, $mailer);
         $resolver->flushTemplates();
 
         if ($cancelled) {
@@ -477,22 +478,44 @@ class SendWarmupBatchJob implements ShouldQueue
     }
 
     /**
-     * Address → id for the addresses still on the list.
+     * Address → its list row: the id the history links to, and the opt-out URL
+     * the message carries.
      *
-     * @return array<string, int>
+     * Resolved HERE rather than carried in the job payload for the id's sake —
+     * an address can be deleted between fan-out and delivery, and a stale id
+     * would make the history INSERT violate its foreign key and lose the whole
+     * buffer. The TOKEN rides along in the same indexed query, and it must not
+     * travel in a payload anyway: it is a bearer credential, and a queue
+     * payload is stored, logged and retried.
+     *
+     * `ensureUnsubscribeToken()` is deliberately NOT called here — it writes,
+     * and this runs once per batch rather than once per address. A row with no
+     * token yields no URL and its message falls back to the generic header,
+     * which is the pre-existing behaviour; ReceiverUnsubscribeTokenSeeder is
+     * what makes a tokenless row a non-state.
+     *
+     * @return array<string, array{id: int, unsubscribe_url: string|null}>
      */
-    private function resolveIds(): array
+    private function resolveRows(): array
     {
         try {
             return WarmupEmail::query()
                 ->whereIn('email', $this->emails)
-                ->pluck('id', 'email')
-                ->map(static fn (mixed $id): int => (int) $id)
+                ->get(['id', 'email', 'unsubscribe_token'])
+                ->mapWithKeys(static fn (WarmupEmail $row): array => [
+                    (string) $row->email => [
+                        'id'              => (int) $row->id,
+                        'unsubscribe_url' => (string) $row->unsubscribe_token === ''
+                            ? null
+                            : $row->unsubscribeUrl(),
+                    ],
+                ])
                 ->all();
         } catch (Throwable $e) {
-            // Never block a send over the audit's convenience column. Rows are
-            // still written, just without the link back to the list row.
-            Log::warning('Could not resolve warmup address ids; history rows will be unlinked', [
+            // Never block a send over this. History rows are still written,
+            // just without the link back to the list row, and the message
+            // falls back to the generic header rather than a broken link.
+            Log::warning('Could not resolve warmup list rows; history will be unlinked and opt-out links generic', [
                 'error' => $e->getMessage(),
             ]);
 

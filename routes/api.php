@@ -725,10 +725,15 @@ Route::prefix('v1')->group(function () {
         Route::get('email-validation/export', [EmailValidationLogController::class, 'export']);
         Route::get('email-validation', [EmailValidationLogController::class, 'index']);
 
-        Route::get('unsubscribes', [UnsubscribeController::class, 'index']);
+        // Unsubscribes — the feed across EVERY opt-out store (subscriber
+        // templates, warmup, the three receiver lists). A row is addressed as
+        // `source:id`; see App\Services\UnsubscribeFeed.
+        // Literal segments before the parameter route, per this file's rule.
         Route::get('unsubscribes/count', [UnsubscribeController::class, 'count']);
         Route::get('unsubscribes/export', [UnsubscribeController::class, 'export']);
-        Route::delete('unsubscribes/{unsubscribe}', [UnsubscribeController::class, 'destroy']);
+        Route::post('unsubscribes/bulk-delete', [UnsubscribeController::class, 'bulkDestroy']);
+        Route::get('unsubscribes', [UnsubscribeController::class, 'index']);
+        Route::delete('unsubscribes/{key}', [UnsubscribeController::class, 'destroy']);
 
         // Social media links (per-site)
         Route::apiResource('social-links', AdminSocialLinkController::class)

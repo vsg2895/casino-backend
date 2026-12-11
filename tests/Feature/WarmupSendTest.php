@@ -108,6 +108,82 @@ class WarmupSendTest extends TestCase
         config()->set('warmup.mailer', 'warmup-local');
     }
 
+    // ── The opt-out link a warmup message carries ────────────────────────────
+
+    /**
+     * The link must be THIS ADDRESS's, and it must work.
+     *
+     * It did not. The run built its message through `previewMail()`, whose
+     * token is a fresh random string belonging to nobody — right for the admin
+     * preview that method was written for, and wrong on the wire: the footer
+     * link and the `List-Unsubscribe` header both resolved to nothing, so a
+     * seed mailbox that clicked "unsubscribe" stayed on the list and kept
+     * receiving warmup mail. An address that cannot opt out reports spam
+     * instead, which damages the very reputation warmup exists to build.
+     *
+     * Asserted end to end rather than on the string alone: posting the URL the
+     * recipient was actually given is the only thing that proves the token in
+     * it resolves.
+     */
+    public function test_a_warmup_promotion_email_carries_a_working_opt_out_link(): void
+    {
+        Mail::fake();
+        $this->actingAsAdmin();
+        $this->siteWithKey(['slug' => config('warmup.site_slug')]);
+        $address = $this->addAddress('seed@example.com');
+
+        $this->send(['template' => EmailTemplateCatalog::TYPE_PROMOTION])->assertAccepted();
+
+        $sent = null;
+        Mail::assertSent(PromotionEmail::class, function (PromotionEmail $mail) use (&$sent): bool {
+            $sent = $mail;
+
+            return true;
+        });
+
+        // The address's own token, and the same URL for the visible link and
+        // the RFC 8058 one-click target — the warmup route answers GET with a
+        // confirm page and POST by acting.
+        $this->assertSame($address->unsubscribeUrl(), $sent->unsubscribeUrl);
+        $this->assertSame($sent->unsubscribeUrl, $sent->oneClickUrl);
+        $this->assertStringContainsString('warmup-unsubscribe/'.$address->unsubscribe_token, $sent->unsubscribeUrl);
+
+        // And it resolves: the recipient is off the list afterwards.
+        $this->postJson('/api/v1/warmup-unsubscribe/'.$address->unsubscribe_token)->assertOk();
+
+        $this->assertNotNull($address->fresh()->unsubscribed_at);
+        $this->assertSame(0, WarmupEmail::query()->sendable()->count());
+    }
+
+    /**
+     * A "Custom HTML" run gets the same one-click, in the header.
+     *
+     * Nothing is injected into the operator's own HTML — the body is sent as
+     * typed — but the header is ours to set, and a `mailto:` cannot be clicked
+     * by a provider on the recipient's behalf. It stays as the fallback for an
+     * address whose row could not be resolved.
+     */
+    public function test_a_custom_warmup_message_advertises_the_one_click_header(): void
+    {
+        Mail::fake();
+        $this->actingAsAdmin();
+        $this->siteWithKey(['slug' => config('warmup.site_slug')]);
+        $address = $this->addAddress('seed@example.com');
+
+        $this->send([
+            'template'       => WarmupMailResolver::TYPE_CUSTOM,
+            'custom_subject' => 'Hello',
+            'custom_html'    => '<p>Hello</p>',
+        ])->assertAccepted();
+
+        Mail::assertSent(
+            \App\Mail\WarmupCustomMessage::class,
+            fn (\App\Mail\WarmupCustomMessage $mail): bool => $mail->unsubscribeUrl === $address->unsubscribeUrl()
+                && str_contains((string) $mail->headers()->text['List-Unsubscribe'], $address->unsubscribe_token)
+                && isset($mail->headers()->text['List-Unsubscribe-Post']),
+        );
+    }
+
     // ── Transport: SMTP only, never SendGrid or Mailgun ──────────────────────
 
     public function test_warmup_always_sends_over_the_smtp_mailer(): void
