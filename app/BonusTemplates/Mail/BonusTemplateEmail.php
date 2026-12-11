@@ -41,10 +41,26 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
         public readonly string $subjectLine,
         public readonly string $fromName,
         public readonly string $fromEmail,
-        public readonly string $body,
         public readonly string $unsubscribeUrl,
         public readonly array $colors,
         public readonly string $preheader = '',
+
+        /*
+         * The message, block by block, in render order. Each one empty means
+         * the block is not drawn — there is no separate visibility flag to
+         * fall out of step with the copy.
+         *
+         * `$intro` and `$secondary` arrive as HTML (escaped, **bold** applied);
+         * everything else is plain text the view escapes.
+         */
+        public readonly string $eyebrow = '',
+        public readonly string $heading = '',
+        public readonly string $intro = '',
+        public readonly string $secondary = '',
+        public readonly string $highlight = '',
+        /** @var list<array{label: string, value: string}> */
+        public readonly array $offerTerms = [],
+
         public readonly string $heroImageUrl = '',
         public readonly string $heroUrl = '',
         public readonly string $ctaText = '',
@@ -92,7 +108,12 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
             with: [
                 'subject'          => $this->subjectLine,
                 'preheader'        => $this->preheader,
-                'body'             => $this->body,
+                'eyebrow'          => $this->eyebrow,
+                'heading'          => $this->heading,
+                'intro'            => $this->intro,
+                'secondary'        => $this->secondary,
+                'highlight'        => $this->highlight,
+                'terms'            => $this->offerTerms,
                 'colors'           => $this->colors,
                 'heroImageUrl'     => $this->heroImageUrl,
                 'heroUrl'          => $this->heroUrl,

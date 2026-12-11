@@ -20,7 +20,7 @@ namespace App\BonusTemplates\Http\Requests;
  *    has to interpret.
  *
  * Everything ELSE stays nullable on purpose. A test of a draft with no subject
- * or no body is a legitimate thing to want — it is how an operator checks the
+ * and no copy in any block is a legitimate thing to want — it is how an operator checks the
  * palette, the footer and the bonus block in a real inbox before writing the
  * copy. Requiring finished copy here would only duplicate, less well, the
  * check that {@see \App\BonusTemplates\Models\BonusTemplate::activationBlockers()}

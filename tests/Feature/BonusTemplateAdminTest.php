@@ -12,6 +12,7 @@ use App\Models\{BonusCategory, Casino, Newsletter, Site, SitePromotionEmail, Spe
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\InteractsWithSites;
 use Tests\TestCase;
 
@@ -79,7 +80,7 @@ class BonusTemplateAdminTest extends TestCase
             'subject'          => 'A bonus from {{site_name}}',
             'from_name'        => $site->name,
             'from_email'       => 'offers@' . $site->domain,
-            'body'             => 'Use code {{bonus_code}} today.',
+            'intro_text'       => 'Use code {{bonus_code}} today.',
             'audience'         => BonusTemplate::AUDIENCE_NEWSLETTER,
             'recipient_scope'  => BonusTemplate::SCOPE_ALL,
             'delay_days'       => 4,
@@ -306,7 +307,7 @@ class BonusTemplateAdminTest extends TestCase
     public function test_an_incomplete_campaign_cannot_be_activated_and_is_told_why(): void
     {
         $site = $this->site();
-        $id = $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site, ['body' => null]))
+        $id = $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site, ['intro_text' => null, 'heading' => null]))
             ->json('data.id');
 
         $response = $this->postJson("/api/v1/admin/bonus-templates/{$id}/activate")->assertStatus(422);
@@ -407,7 +408,7 @@ class BonusTemplateAdminTest extends TestCase
             'site_id'  => $site->id,
             'bonus_id' => $bonus->id,
             'subject'  => 'Hi',
-            'body'     => 'Your code is {{bonus_code}}.',
+            'intro_text' => 'Your code is {{bonus_code}}.',
         ])->assertOk()->json('html');
 
         $this->assertStringContainsString('RELOAD50', $html);
@@ -421,7 +422,7 @@ class BonusTemplateAdminTest extends TestCase
 
         $html = $this->postJson('/api/v1/admin/bonus-templates/preview', [
             'site_id' => $site->id,
-            'body'    => 'Wagering: {{bonus_wagering}}.',
+            'intro_text' => 'Wagering: {{bonus_wagering}}.',
         ])->assertOk()->json('html');
 
         $this->assertStringContainsString('Wagering: .', $html);
@@ -441,7 +442,7 @@ class BonusTemplateAdminTest extends TestCase
 
         $html = $this->postJson("/api/v1/admin/bonus-templates/{$id}/preview", [
             'site_id' => $site->id,
-            'body'    => 'Code {{bonus_code}}.',
+            'intro_text' => 'Code {{bonus_code}}.',
         ])->assertOk()->json('html');
 
         // What this campaign will actually send, not what the offer says today.
@@ -503,7 +504,7 @@ class BonusTemplateAdminTest extends TestCase
             // Rendered from the draft on screen, not from anything stored.
             && $mail->subjectLine === 'A bonus from Winpalack'
             // And the bonus read FRESH: there is no frozen snapshot to read.
-            && str_contains($mail->body, 'RELOAD50'));
+            && str_contains($mail->intro, 'RELOAD50'));
 
         // Nothing was created. A test must not be a side door to a campaign.
         $this->assertDatabaseCount('bonus_templates', 0);
@@ -588,6 +589,244 @@ class BonusTemplateAdminTest extends TestCase
             $mail->subjectLine === 'A bonus from Winpalack');
     }
 
+    // ── The message blocks ──────────────────────────────────────────────────
+
+    public function test_the_message_renders_every_block_in_order(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+
+        $html = (string) $this->postJson('/api/v1/admin/bonus-templates/preview', [
+            'site_id'         => $site->id,
+            'bonus_id'        => $bonus->id,
+            'subject'         => 'A bonus',
+            'eyebrow_text'    => 'Subscriber only',
+            'heading'         => 'Your {{bonus_title}} is waiting',
+            'intro_text'      => 'Here is **the** offer.',
+            'hero_image_url'  => 'https://cdn.example/banner.png',
+            'cta_button_text' => 'Claim it',
+            'highlight_text'  => '100 Free Spins',
+            'offer_terms'     => [['label' => 'Wagering', 'value' => '40x']],
+            'secondary_text'  => 'Terms apply.',
+        ])->assertOk()->json('html');
+
+        foreach ([
+            'Subscriber only',
+            'Your Daily Cashback is waiting',
+            'Here is <strong>the</strong> offer.',
+            'https://cdn.example/banner.png',
+            'Claim it',
+            '100 Free Spins',
+            'Wagering',
+            '40x',
+            'Terms apply.',
+        ] as $expected) {
+            $this->assertStringContainsString($expected, $html);
+        }
+
+    }
+
+    public function test_half_a_ticket_term_is_refused_rather_than_rendered_as_a_gap(): void
+    {
+        $site = $this->site();
+
+        // A value with no label renders as a number floating in a column,
+        // which reads as a layout fault rather than as terms.
+        $this->postJson('/api/v1/admin/bonus-templates/preview', [
+            'site_id'     => $site->id,
+            'subject'     => 'A bonus',
+            'offer_terms' => [['value' => '7 days']],
+        ])->assertStatus(422)->assertJsonValidationErrors('offer_terms.0.label');
+    }
+
+    public function test_an_empty_block_is_left_out_rather_than_rendered_blank(): void
+    {
+        $site = $this->site();
+
+        $html = (string) $this->postJson('/api/v1/admin/bonus-templates/preview', [
+            'site_id' => $site->id,
+            'subject' => 'A bonus',
+            'heading' => 'Just a heading',
+        ])->assertOk()->json('html');
+
+        $this->assertStringContainsString('Just a heading', $html);
+
+        /*
+         * No ticket and no button — and no empty boxes where they would be.
+         * The banner is NOT asserted away: a campaign with no image of its own
+         * still inherits the branding site's, which is the behaviour this
+         * module had before the blocks existed.
+         */
+        $this->assertStringNotContainsString('border:1px solid rgba(255,255,255,0.14)', $html);
+        $this->assertStringNotContainsString('width="280"', $html);
+    }
+
+    public function test_the_picker_carries_each_bonuss_own_banner_as_an_absolute_url(): void
+    {
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->update(['banner_image' => 'offers/daily-banner.png', 'image_path' => 'offers/daily.png']);
+
+        $url = $this->getJson('/api/v1/admin/bonus-templates/bonus-options')
+            ->assertOk()
+            ->json('data.0.banner_image_url');
+
+        // Absolute: a stored path is useless in an inbox.
+        $this->assertSame(Storage::disk('public')->url('offers/daily-banner.png'), $url);
+    }
+
+    public function test_a_campaign_with_no_banner_of_its_own_shows_the_bonuss(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->update(['banner_image' => 'offers/daily-banner.png']);
+
+        // The editor fills the field when a bonus is picked; a campaign saved
+        // before that existed has nothing in it, and still must not mail a
+        // message with a hole where the artwork goes.
+        $html = (string) $this->postJson('/api/v1/admin/bonus-templates/preview', [
+            'site_id'  => $site->id,
+            'bonus_id' => $bonus->id,
+            'subject'  => 'A bonus',
+            'heading'  => 'Your bonus',
+        ])->assertOk()->json('html');
+
+        $this->assertStringContainsString(Storage::disk('public')->url('offers/daily-banner.png'), $html);
+    }
+
+    public function test_a_campaign_with_nothing_to_say_cannot_be_activated(): void
+    {
+        $site = $this->site();
+        $id = $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site, [
+            'heading'    => null,
+            'intro_text' => null,
+        ]))->json('data.id');
+
+        $this->postJson("/api/v1/admin/bonus-templates/{$id}/activate")
+            ->assertStatus(422)
+            ->assertJsonFragment(['It needs a heading or some intro text.']);
+    }
+
+    // ── The offer link ──────────────────────────────────────────────────────
+
+    public function test_the_offer_link_is_the_casinos_link_not_the_offers_own(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->casino->update(['affiliate_url' => 'https://bitstarz.example/go']);
+        $bonus->update(['affiliate_url' => 'https://hellobonuses.example/betscore-casino/']);
+
+        /*
+         * An offer's own affiliate_url is whatever it was imported with — in
+         * the row that prompted this, a review page on somebody else's site.
+         * A bonus email invites the reader to the CASINO.
+         */
+        $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site, ['bonus_id' => $bonus->id]))
+            ->assertCreated()
+            ->assertJsonPath('data.bonus_snapshot.affiliate_url', 'https://bitstarz.example/go');
+    }
+
+    public function test_the_offer_link_prefers_the_branding_sites_own_affiliate_url(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->casino->update(['affiliate_url' => 'https://bitstarz.example/go']);
+        $bonus->casino->sites()->attach($site->id, [
+            'active'        => true,
+            'affiliate_url' => 'https://bitstarz.example/go?brand=winpalack',
+        ]);
+
+        // The same rule a public page follows: this brand's override first.
+        $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site, ['bonus_id' => $bonus->id]))
+            ->assertCreated()
+            ->assertJsonPath('data.bonus_snapshot.affiliate_url', 'https://bitstarz.example/go?brand=winpalack');
+    }
+
+    public function test_the_offer_link_falls_back_to_the_offers_own_only_when_the_casino_has_none(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->casino->update(['affiliate_url' => null]);
+        $bonus->update(['affiliate_url' => 'https://offer.example/claim']);
+
+        // An email with an empty href is worse than one pointing at the offer.
+        $this->postJson('/api/v1/admin/bonus-templates', $this->payload($site, ['bonus_id' => $bonus->id]))
+            ->assertCreated()
+            ->assertJsonPath('data.bonus_snapshot.affiliate_url', 'https://offer.example/claim');
+    }
+
+    public function test_moving_a_campaign_to_another_brand_moves_the_link_and_nothing_else(): void
+    {
+        $winpalack = $this->site();
+        $other = $this->site('roulettingo', 'Roulettingo');
+
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->casino->update(['affiliate_url' => 'https://bitstarz.example/go']);
+        $bonus->casino->sites()->attach($winpalack->id, ['active' => true, 'affiliate_url' => 'https://bitstarz.example/go?brand=winpalack']);
+        $bonus->casino->sites()->attach($other->id, ['active' => true, 'affiliate_url' => 'https://bitstarz.example/go?brand=roulettingo']);
+
+        $id = $this->postJson(
+            '/api/v1/admin/bonus-templates',
+            $this->payload($winpalack, ['bonus_id' => $bonus->id]),
+        )->json('data.id');
+
+        // The offer moves on in the meantime. The freeze must still hold for
+        // everything except the link, which belongs to the brand.
+        $bonus->update(['title' => 'Daily Cashback, now better']);
+
+        $this->putJson("/api/v1/admin/bonus-templates/{$id}", $this->payload($other, [
+            'bonus_id'   => $bonus->id,
+            'from_email' => 'offers@' . $other->domain,
+        ]))
+            ->assertOk()
+            ->assertJsonPath('data.bonus_snapshot.affiliate_url', 'https://bitstarz.example/go?brand=roulettingo')
+            ->assertJsonPath('data.bonus_snapshot.title', 'Daily Cashback');
+    }
+
+    public function test_the_rendered_message_carries_the_casinos_link(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->casino->update(['affiliate_url' => 'https://bitstarz.example/go']);
+        $bonus->update(['affiliate_url' => 'https://hellobonuses.example/betscore-casino/']);
+
+        $html = $this->postJson('/api/v1/admin/bonus-templates/preview', [
+            'site_id'  => $site->id,
+            'bonus_id' => $bonus->id,
+            'subject'  => 'A bonus',
+            'intro_text' => 'Claim it at {{bonus_url}}',
+        ])->assertOk()->json('html');
+
+        $this->assertStringContainsString('https://bitstarz.example/go', (string) $html);
+        $this->assertStringNotContainsString('hellobonuses.example', (string) $html);
+    }
+
+    public function test_the_relink_command_repoints_an_old_campaign_without_thawing_it(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $bonus->casino->update(['affiliate_url' => 'https://bitstarz.example/go']);
+
+        $id = $this->postJson(
+            '/api/v1/admin/bonus-templates',
+            $this->payload($site, ['bonus_id' => $bonus->id]),
+        )->json('data.id');
+
+        // A campaign frozen before the link meant the casino's: the offer's
+        // own URL, and a title that has since moved on.
+        $template = BonusTemplate::query()->findOrFail($id);
+        $template->forceFill(['bonus_snapshot' => [
+            ...$template->bonus_snapshot,
+            'affiliate_url' => 'https://hellobonuses.example/betscore-casino/',
+        ]])->save();
+        $bonus->update(['title' => 'Daily Cashback, now better']);
+
+        $this->artisan('bonus-templates:relink')->assertSuccessful();
+
+        $snapshot = BonusTemplate::query()->findOrFail($id)->bonus_snapshot;
+        $this->assertSame('https://bitstarz.example/go', $snapshot['affiliate_url']);
+        $this->assertSame('Daily Cashback', $snapshot['title']);
+    }
+
     // ── Listing, options, history ───────────────────────────────────────────
 
     public function test_the_bonus_picker_excludes_special_and_uncategorised_offers(): void
@@ -602,6 +841,44 @@ class BonusTemplateAdminTest extends TestCase
             ->json('data.*.id');
 
         $this->assertSame([$good->id], $ids);
+    }
+
+    public function test_the_picker_and_the_listing_both_name_the_casino_behind_a_bonus(): void
+    {
+        $site = $this->site();
+        $bonus = $this->bonus('Daily Cashback');
+        $casino = Casino::query()->findOrFail($bonus->casino_id);
+
+        /*
+         * Bonus titles repeat across brands — "Daily Cashback" exists on half
+         * of them — so neither screen identifies an offer without its casino.
+         */
+        $this->getJson('/api/v1/admin/bonus-templates/bonus-options')
+            ->assertOk()
+            ->assertJsonPath('data.0.casino.name', $casino->name);
+
+        $id = $this->postJson(
+            '/api/v1/admin/bonus-templates',
+            $this->payload($site, ['bonus_id' => $bonus->id]),
+        )->json('data.id');
+
+        $this->getJson('/api/v1/admin/bonus-templates')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $id)
+            ->assertJsonPath('data.0.bonus.casino.name', $casino->name);
+    }
+
+    public function test_the_pickers_search_matches_the_casino_as_well_as_the_title(): void
+    {
+        $wanted = $this->bonus('Daily Cashback');
+        $this->bonus('Daily Cashback');
+        $casino = Casino::query()->findOrFail($wanted->casino_id);
+
+        $ids = $this->getJson('/api/v1/admin/bonus-templates/bonus-options?search=' . urlencode($casino->name))
+            ->assertOk()
+            ->json('data.*.id');
+
+        $this->assertSame([$wanted->id], $ids);
     }
 
     public function test_the_listing_counts_sends_by_status(): void

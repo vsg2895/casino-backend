@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\BonusTemplates\Services;
 
+use App\Models\Casino;
 use App\Models\SpecialOffer;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Freezes a bonus's fields onto a template, and turns them into placeholders.
@@ -77,9 +79,12 @@ final class BonusSnapshot
      * "blank", and a field added to `special_offers` later cannot change the
      * shape of a snapshot taken today.
      *
+     * `$brandingSiteId` is the campaign's branding site, and it is what
+     * decides the offer link — see {@see linkFor()}.
+     *
      * @return array<string, string>
      */
-    public static function take(?SpecialOffer $bonus): array
+    public static function take(?SpecialOffer $bonus, ?int $brandingSiteId = null): array
     {
         $snapshot = [];
 
@@ -93,7 +98,99 @@ final class BonusSnapshot
             };
         }
 
+        if ($bonus !== null) {
+            $snapshot['affiliate_url'] = self::linkFor($bonus, $brandingSiteId);
+        }
+
         return $snapshot;
+    }
+
+    /**
+     * Re-resolve ONLY the offer link on a snapshot that is otherwise frozen.
+     *
+     * For the one case that moves it without touching the bonus: changing a
+     * campaign's branding site. The link belongs to the brand, so leaving it
+     * alone would send one brand's email with another brand's affiliate URL —
+     * while re-taking the whole snapshot would quietly pull in offer edits the
+     * freeze exists to keep out.
+     *
+     * @param  array<string, mixed>  $snapshot
+     * @return array<string, string>
+     */
+    public static function relink(array $snapshot, ?SpecialOffer $bonus, ?int $brandingSiteId): array
+    {
+        $out = [];
+
+        foreach (self::FIELDS as $field) {
+            $out[$field] = trim((string) ($snapshot[$field] ?? ''));
+        }
+
+        if ($bonus !== null) {
+            $out['affiliate_url'] = self::linkFor($bonus, $brandingSiteId);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Where `{{bonus_url}}` points: THE CASINO THE BONUS BELONGS TO.
+     *
+     * Not the offer's own `affiliate_url`. That column is a per-offer landing
+     * page and operators fill it with whatever the offer was imported with —
+     * the row that prompted this pointed at a review page on a third-party
+     * site, so a Bitstarz bonus mailed a link that was not Bitstarz. A bonus
+     * email is an invitation to the casino, so it links to the casino.
+     *
+     * Which casino link, in the same order a public page resolves it:
+     *
+     * 1. this brand's override in `casino_site` — what that site's own pages
+     *    link out with, so the email is attributed like the rest of the brand;
+     * 2. the casino's own `affiliate_url`;
+     * 3. the offer's URL, only if the casino carries none at all. An email
+     *    with an empty href is worse than one pointing at the offer page.
+     */
+    public static function linkFor(SpecialOffer $bonus, ?int $brandingSiteId): string
+    {
+        $own = trim((string) $bonus->affiliate_url);
+
+        $bonus->loadMissing('casino');
+        $casino = $bonus->casino;
+
+        if (! $casino instanceof Casino) {
+            return $own;
+        }
+
+        $override = $brandingSiteId === null ? null : self::brandOverride($casino, $brandingSiteId);
+
+        if ($override !== null) {
+            return $override;
+        }
+
+        $default = trim((string) $casino->affiliate_url);
+
+        return $default !== '' ? $default : $own;
+    }
+
+    /**
+     * One brand's affiliate URL for a casino, or null when it has none.
+     *
+     * Read from the loaded relation when the caller eager-loaded it — the
+     * campaign listing does, because it re-takes a snapshot per row to decide
+     * the "offer has changed" badge, and a query per row would be an N+1 on a
+     * screen that shows fifty.
+     */
+    private static function brandOverride(Casino $casino, int $brandingSiteId): ?string
+    {
+        $url = $casino->relationLoaded('sites')
+            ? $casino->sites->firstWhere('id', $brandingSiteId)?->pivot?->affiliate_url
+            : DB::table('casino_site')
+                ->where('casino_id', $casino->id)
+                ->where('site_id', $brandingSiteId)
+                ->value('affiliate_url');
+
+        $url = trim((string) ($url ?? ''));
+
+        return $url === '' ? null : $url;
     }
 
     /**

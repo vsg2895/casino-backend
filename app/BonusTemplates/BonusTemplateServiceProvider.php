@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\BonusTemplates;
 
 use App\BonusTemplates\Console\DispatchBonusTemplates;
+use App\BonusTemplates\Console\RelinkBonusTemplates;
 use Illuminate\Support\ServiceProvider;
 
 /**
@@ -23,7 +24,7 @@ class BonusTemplateServiceProvider extends ServiceProvider
         // Laravel auto-discovers app/Console/Commands only; this module's
         // command lives under app/BonusTemplates/Console, so it is named here.
         if ($this->app->runningInConsole()) {
-            $this->commands([DispatchBonusTemplates::class]);
+            $this->commands([DispatchBonusTemplates::class, RelinkBonusTemplates::class]);
         }
     }
 }

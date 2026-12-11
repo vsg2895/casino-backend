@@ -101,7 +101,7 @@ class BonusTemplateDispatchTest extends TestCase
             'subject'         => $attrs['subject'] ?? 'A bonus from {{site_name}}',
             'from_name'       => $attrs['from_name'] ?? $branding->name,
             'from_email'      => $attrs['from_email'] ?? 'offers@' . $branding->domain,
-            'body'            => $attrs['body'] ?? 'Hello from {{site_name}}.',
+            'intro_text'      => $attrs['intro_text'] ?? 'Hello from {{site_name}}.',
             'audience'        => $attrs['audience'] ?? BonusTemplate::AUDIENCE_NEWSLETTER,
             'recipient_scope' => $attrs['recipient_scope'] ?? BonusTemplate::SCOPE_ALL,
             'delay_days'      => $attrs['delay_days'] ?? 4,
@@ -416,7 +416,7 @@ class BonusTemplateDispatchTest extends TestCase
             'from_name'  => 'Winpalack',
             'from_email' => 'offers@winpalack.com',
             'subject'    => 'A bonus from {{site_name}}',
-            'body'       => 'Brought to you by {{site_name}} — {{site_url}}',
+            'intro_text' => 'Brought to you by {{site_name}} — {{site_url}}',
         ]);
 
         $this->subscriber($roulettingo, 'fan@example.com', '2026-12-08 10:00:00');
@@ -450,7 +450,7 @@ class BonusTemplateDispatchTest extends TestCase
             'delay_days'     => 1,
             'bonus_id'       => $bonus->id,
             'bonus_snapshot' => BonusSnapshot::take($bonus->refresh()),
-            'body'           => 'Title: {{bonus_title}} Code: [{{bonus_code}}] Min: [{{bonus_min_deposit}}]',
+            'intro_text'     => 'Title: {{bonus_title}} Code: [{{bonus_code}}] Min: [{{bonus_min_deposit}}]',
         ]);
 
         $html = app(BonusTemplateEmailService::class)->previewMail($template)->render();
@@ -470,7 +470,7 @@ class BonusTemplateDispatchTest extends TestCase
         $template = $this->template($site, [
             'bonus_id'       => $bonus->id,
             'bonus_snapshot' => BonusSnapshot::take($bonus),
-            'body'           => 'Offer: {{bonus_title}}',
+            'intro_text'     => 'Offer: {{bonus_title}}',
         ]);
 
         $bonus->forceFill(['title' => 'Edited Later'])->save();

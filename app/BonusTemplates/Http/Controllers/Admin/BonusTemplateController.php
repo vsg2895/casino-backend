@@ -68,7 +68,7 @@ class BonusTemplateController extends Controller
             // `recipientSites` too: the list screen prints "N selected sites",
             // and an unloaded relation makes the resource omit the ids, which
             // the screen reads as a selection of zero.
-            ->with(['site:id,name,slug,domain', 'bonus', 'recipientSites:id'])
+            ->with(['site:id,name,slug,domain', 'bonus', 'bonus.casino:id,name,affiliate_url', 'bonus.casino.sites:id', 'recipientSites:id'])
             ->withCount(['sentSends', 'failedSends', 'queuedSends'])
             ->when($request->filled('search'), function ($query) use ($request): void {
                 $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], trim((string) $request->query('search')));
@@ -132,7 +132,10 @@ class BonusTemplateController extends Controller
 
         $template = DB::transaction(function () use ($data): BonusTemplate {
             $template = new BonusTemplate($this->fields($data));
-            $template->bonus_snapshot = BonusSnapshot::take($this->bonusFor($data['bonus_id'] ?? null));
+            $template->bonus_snapshot = BonusSnapshot::take(
+                $this->bonusFor($data['bonus_id'] ?? null),
+                (int) $data['site_id'],
+            );
             $template->is_active = false;
             $template->save();
 
@@ -160,10 +163,25 @@ class BonusTemplateController extends Controller
             $changingBonus = array_key_exists('bonus_id', $data)
                 && (int) ($data['bonus_id'] ?? 0) !== (int) ($bonusTemplate->bonus_id ?? 0);
 
+            // The brand decides the offer link, so moving the campaign to
+            // another site has to move the link with it — and ONLY the link.
+            // See BonusSnapshot::relink().
+            $changingBrand = array_key_exists('site_id', $data)
+                && (int) $data['site_id'] !== (int) $bonusTemplate->site_id;
+
             $bonusTemplate->fill($this->fields($data));
 
             if ($changingBonus) {
-                $bonusTemplate->bonus_snapshot = BonusSnapshot::take($this->bonusFor($data['bonus_id'] ?? null));
+                $bonusTemplate->bonus_snapshot = BonusSnapshot::take(
+                    $this->bonusFor($data['bonus_id'] ?? null),
+                    (int) $bonusTemplate->site_id,
+                );
+            } elseif ($changingBrand) {
+                $bonusTemplate->bonus_snapshot = BonusSnapshot::relink(
+                    $bonusTemplate->bonus_snapshot ?? [],
+                    $this->bonusFor($bonusTemplate->bonus_id),
+                    (int) $bonusTemplate->site_id,
+                );
             }
 
             $bonusTemplate->save();
@@ -287,7 +305,9 @@ class BonusTemplateController extends Controller
             ], 422);
         }
 
-        $bonusTemplate->forceFill(['bonus_snapshot' => BonusSnapshot::take($bonus)])->save();
+        $bonusTemplate->forceFill([
+            'bonus_snapshot' => BonusSnapshot::take($bonus, (int) $bonusTemplate->site_id),
+        ])->save();
 
         return response()->json(['data' => new BonusTemplateResource($this->loaded($bonusTemplate->refresh()))]);
     }
@@ -315,7 +335,10 @@ class BonusTemplateController extends Controller
     public function previewDraft(PreviewBonusTemplateRequest $request): JsonResponse
     {
         $data = $request->validated();
-        $snapshot = BonusSnapshot::take($this->bonusFor($data['bonus_id'] ?? null));
+        $snapshot = BonusSnapshot::take(
+            $this->bonusFor($data['bonus_id'] ?? null),
+            (int) $data['site_id'],
+        );
 
         return response()->json([
             'html' => app(BonusTemplateEmailService::class)->previewMail($this->draft($data, $snapshot))->render(),
@@ -363,7 +386,10 @@ class BonusTemplateController extends Controller
         BonusTemplateTestSender $tester,
     ): JsonResponse {
         $data = $request->validated();
-        $snapshot = BonusSnapshot::take($this->bonusFor($data['bonus_id'] ?? null));
+        $snapshot = BonusSnapshot::take(
+            $this->bonusFor($data['bonus_id'] ?? null),
+            (int) $data['site_id'],
+        );
 
         return $this->testResponse($tester->send(
             $this->draft($data, $snapshot),
@@ -403,10 +429,18 @@ class BonusTemplateController extends Controller
     public function bonusOptions(Request $request): AnonymousResourceCollection
     {
         $offers = BonusSnapshot::selectable(SpecialOffer::query())
-            ->with(['bonusCategory:id,name,slug', 'casino:id,name'])
+            ->with(['bonusCategory:id,name,slug', 'casino:id,name,affiliate_url', 'casino.sites:id'])
             ->when($request->filled('search'), function ($query) use ($request): void {
                 $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], trim((string) $request->query('search')));
-                $query->where('title', 'like', '%' . $term . '%');
+
+                // The casino too, not just the title: bonus titles repeat
+                // across brands, so the casino is how an operator usually
+                // knows the offer — and it is what the picker invites them
+                // to type.
+                $query->where(static function ($q) use ($term): void {
+                    $q->where('special_offers.title', 'like', '%' . $term . '%')
+                        ->orWhereHas('casino', static fn ($c) => $c->where('casinos.name', 'like', '%' . $term . '%'));
+                });
             })
             ->orderBy('title')
             ->get();
@@ -455,11 +489,11 @@ class BonusTemplateController extends Controller
     private function draft(array $data, array $snapshot): BonusTemplate
     {
         $template = new BonusTemplate([
-            'subject'   => (string) ($data['subject'] ?? ''),
-            'preheader' => (string) ($data['preheader'] ?? ''),
-            'from_name' => (string) ($data['from_name'] ?? ''),
+            'from_name'  => (string) ($data['from_name'] ?? ''),
             'from_email' => (string) ($data['from_email'] ?? ''),
-            'body'      => (string) ($data['body'] ?? ''),
+            // Every message block, from ONE list — a block missing here would
+            // render in the saved email and not in the preview of it.
+            ...array_intersect_key($data, array_flip(BonusTemplate::MESSAGE_FIELDS)),
         ]);
 
         $template->bonus_snapshot = $snapshot;
@@ -480,11 +514,9 @@ class BonusTemplateController extends Controller
             'name',
             'site_id',
             'bonus_id',
-            'subject',
-            'preheader',
             'from_name',
             'from_email',
-            'body',
+            ...BonusTemplate::MESSAGE_FIELDS,
             'audience',
             'recipient_scope',
             'delay_days',
@@ -545,7 +577,7 @@ class BonusTemplateController extends Controller
     /** Everything the resource needs, in one place so no endpoint forgets a piece. */
     private function loaded(BonusTemplate $template): BonusTemplate
     {
-        return $template->load(['site:id,name,slug,domain', 'bonus', 'recipientSites:id'])
+        return $template->load(['site:id,name,slug,domain', 'bonus', 'bonus.casino:id,name,affiliate_url', 'bonus.casino.sites:id', 'recipientSites:id'])
             ->loadCount(['sentSends', 'failedSends', 'queuedSends']);
     }
 }

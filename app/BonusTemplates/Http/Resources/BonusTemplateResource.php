@@ -47,6 +47,13 @@ class BonusTemplateResource extends JsonResource
                     'id'    => $this->bonus->id,
                     'title' => $this->bonus->title,
                     'slug'  => $this->bonus->slug,
+
+                    // WHICH casino's bonus. Titles repeat across brands —
+                    // "Daily Cashback" exists on half of them — so a title on
+                    // its own does not identify the offer a campaign carries.
+                    'casino' => $this->bonus->relationLoaded('casino') && $this->bonus->casino !== null
+                        ? ['id' => $this->bonus->casino->id, 'name' => $this->bonus->casino->name]
+                        : null,
                 ],
             ),
 
@@ -64,11 +71,27 @@ class BonusTemplateResource extends JsonResource
              */
             'bonus_is_stale' => $this->whenLoaded('bonus', fn (): bool => $this->snapshotIsStale()),
 
-            'subject'    => $this->subject,
-            'preheader'  => $this->preheader,
             'from_name'  => $this->from_name,
             'from_email' => $this->from_email,
-            'body'       => $this->body,
+
+            /*
+             * The message, block by block — the same structure the
+             * post-verification promotion has. An empty block is sent as
+             * empty, not omitted: the editor binds a field to each one and a
+             * missing key would bind to undefined.
+             */
+            'subject'         => $this->subject,
+            'preheader'       => $this->preheader,
+            'eyebrow_text'    => $this->eyebrow_text,
+            'heading'         => $this->heading,
+            'intro_text'      => $this->intro_text,
+            'hero_image_url'  => $this->hero_image_url,
+            'hero_url'        => $this->hero_url,
+            'cta_button_text' => $this->cta_button_text,
+            'cta_button_url'  => $this->cta_button_url,
+            'highlight_text'  => $this->highlight_text,
+            'offer_terms'     => $this->offer_terms ?? [],
+            'secondary_text'  => $this->secondary_text,
 
             'audience'        => $this->audience,
             'recipient_scope' => $this->recipient_scope,
@@ -122,7 +145,9 @@ class BonusTemplateResource extends JsonResource
         }
 
         $stored = $this->bonus_snapshot ?? [];
-        $live = BonusSnapshot::take($this->bonus);
+        // The branding site, because it decides the offer link: a campaign
+        // moved to another brand IS stale until the link is re-resolved.
+        $live = BonusSnapshot::take($this->bonus, (int) $this->site_id);
 
         foreach ($live as $field => $value) {
             if (trim((string) ($stored[$field] ?? '')) !== $value) {

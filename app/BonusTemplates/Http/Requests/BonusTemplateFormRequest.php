@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\BonusTemplates\Http\Requests;
 
+use App\BonusTemplates\Http\Requests\Concerns\ValidatesMessageBlocks;
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Services\BonusSnapshot;
 use App\Models\SpecialOffer;
@@ -25,6 +26,8 @@ use Illuminate\Validation\Rule;
  */
 abstract class BonusTemplateFormRequest extends FormRequest
 {
+    use ValidatesMessageBlocks;
+
     public function authorize(): bool
     {
         return true;
@@ -58,14 +61,16 @@ abstract class BonusTemplateFormRequest extends FormRequest
             'bonus_id' => ['nullable', 'integer', 'exists:special_offers,id', $this->selectableBonus()],
 
             'subject'   => [$p, 'string', 'max:255'],
-            'preheader' => ['nullable', 'string', 'max:255'],
             'from_name' => [$p, 'string', 'max:255'],
             'from_email' => [$p, 'string', 'email', 'max:255'],
 
-            // Nullable: a half-written draft is allowed to be saved, because a
-            // template sends nothing until it is activated — and activation is
-            // where completeness is enforced.
-            'body' => ['nullable', 'string', 'max:65000'],
+            /*
+             * The message blocks. Every one of them is nullable: a half-written
+             * draft is allowed to be saved, because a template sends nothing
+             * until it is activated — and activation is where completeness is
+             * enforced ({@see BonusTemplate::activationBlockers()}).
+             */
+            ...$this->messageBlockRules(),
 
             'audience'        => [$p, Rule::in(BonusTemplate::AUDIENCES)],
             'recipient_scope' => [$p, Rule::in(BonusTemplate::SCOPES)],

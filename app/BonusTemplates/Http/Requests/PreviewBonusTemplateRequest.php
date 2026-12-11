@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\BonusTemplates\Http\Requests;
 
+use App\BonusTemplates\Http\Requests\Concerns\ValidatesMessageBlocks;
 use App\BonusTemplates\Models\BonusTemplate;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -21,6 +22,8 @@ use Illuminate\Validation\Rule;
  */
 class PreviewBonusTemplateRequest extends FormRequest
 {
+    use ValidatesMessageBlocks;
+
     public function authorize(): bool
     {
         return true;
@@ -36,11 +39,16 @@ class PreviewBonusTemplateRequest extends FormRequest
             // special offer. A preview must never be the stricter of the two.
             'bonus_id'  => ['nullable', 'integer', 'exists:special_offers,id'],
             'subject'   => ['nullable', 'string', 'max:255'],
-            'preheader' => ['nullable', 'string', 'max:255'],
             'from_name' => ['nullable', 'string', 'max:255'],
             // Not `email`: the pane renders while the address is being typed.
             'from_email' => ['nullable', 'string', 'max:255'],
-            'body'      => ['nullable', 'string', 'max:65000'],
+
+            // The same blocks the save takes, minus the banner's `url` rule:
+            // a pane that stops rendering halfway through a pasted address
+            // would be a worse preview than one showing a broken image.
+            ...array_merge($this->messageBlockRules(), [
+                'hero_image_url' => ['nullable', 'string', 'max:2048'],
+            ]),
             'audience'  => ['nullable', Rule::in(BonusTemplate::AUDIENCES)],
         ];
     }

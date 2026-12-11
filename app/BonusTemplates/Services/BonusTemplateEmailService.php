@@ -102,23 +102,56 @@ final class BonusTemplateEmailService
             $colors[$field] = $value !== '' ? $value : $default;
         }
 
+        /*
+         * The banner. The campaign's own field first — the editor fills it
+         * with the chosen bonus's banner the moment the bonus is picked — then
+         * the frozen artwork itself, then the branding row's. A campaign saved
+         * before this feature existed has no field of its own and still shows
+         * its offer's banner rather than nothing.
+         */
+        $hero = $replace($template->hero_image_url);
+
+        if ($hero === '') {
+            $hero = BonusImage::fromSnapshot($template->bonus_snapshot ?? []);
+        }
+
+        if ($hero === '') {
+            $hero = $replace($branding->hero_image_url);
+        }
+
+        // Where everything clickable points. The bonus's own link wins over
+        // the branding row's: this message is about one offer, and that
+        // offer's URL is the whole point of it.
+        $offerUrl = $context['bonus_url'] !== '' ? $context['bonus_url'] : $replace($branding->cta_button_url);
+        $heroUrl = $replace($template->hero_url);
+
         return new BonusTemplateEmail(
             subjectLine: $replace($template->subject),
             fromName: $replace($template->from_name),
             fromEmail: trim((string) $template->from_email),
-            // The body is the operator's own HTML. Escaped and **bold**-
-            // converted the same way every other template here treats rich
-            // copy, so a stray `<script>` typed into the editor cannot ship.
-            body: self::richToHtml($replace($template->body)),
             unsubscribeUrl: $unsubscribeUrl,
             colors: $colors,
             preheader: $replace($template->preheader),
-            heroImageUrl: $replace($branding->hero_image_url),
-            heroUrl: $replace($branding->hero_url),
-            ctaText: $replace($branding->top_button_text),
-            // The bonus's own link wins over the branding row's: this message
-            // is about one offer, and that offer's URL is the whole point.
-            ctaUrl: $context['bonus_url'] !== '' ? $context['bonus_url'] : $replace($branding->cta_button_url),
+
+            /*
+             * The message blocks. The two rich ones are escaped and
+             * **bold**-converted the way every other template here treats
+             * operator copy, so a stray `<script>` typed into the editor
+             * cannot ship; the rest are escaped by the view.
+             */
+            eyebrow: $replace($template->eyebrow_text),
+            heading: $replace($template->heading),
+            intro: self::richToHtml($replace($template->intro_text)),
+            secondary: self::richToHtml($replace($template->secondary_text)),
+            highlight: $replace($template->highlight_text),
+            offerTerms: self::terms($template, $replace),
+
+            heroImageUrl: $hero,
+            heroUrl: $heroUrl !== '' ? $heroUrl : $offerUrl,
+            ctaText: $replace($template->cta_button_text) !== ''
+                ? $replace($template->cta_button_text)
+                : $replace($branding->top_button_text),
+            ctaUrl: $replace($template->cta_button_url) !== '' ? $replace($template->cta_button_url) : $offerUrl,
             postalAddress: $replace($branding->postal_address),
             contactEmail: $replace($branding->contact_email),
             copyright: $replace($branding->copyright_text),
@@ -145,6 +178,31 @@ final class BonusTemplateEmailService
     public static function unsubscribeUrl(Site $site, string $token): string
     {
         return $site->frontendBaseUrl() . '/unsubscribe/' . trim($token);
+    }
+
+    /**
+     * The offer ticket's columns, with placeholders resolved in both halves.
+     *
+     * Rows missing either half are dropped rather than rendered as a column
+     * with a gap — an empty label under a value reads as a layout fault.
+     *
+     * @param  callable(?string): string  $replace
+     * @return list<array{label: string, value: string}>
+     */
+    private static function terms(BonusTemplate $template, callable $replace): array
+    {
+        $terms = [];
+
+        foreach ($template->offer_terms ?? [] as $term) {
+            $label = $replace(is_array($term) ? ($term['label'] ?? null) : null);
+            $value = $replace(is_array($term) ? ($term['value'] ?? null) : null);
+
+            if (trim($label) !== '' && trim($value) !== '') {
+                $terms[] = ['label' => trim($label), 'value' => trim($value)];
+            }
+        }
+
+        return $terms;
     }
 
     /** Escape, then convert the house `**bold**` syntax, then keep paragraphs. */

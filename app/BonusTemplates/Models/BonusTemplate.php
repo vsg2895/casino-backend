@@ -47,6 +47,38 @@ class BonusTemplate extends Model
     /** A delay of 0 would race the verify email itself. */
     public const int MIN_DELAY_DAYS = 1;
 
+    /**
+     * The message blocks, in the order the email renders them.
+     *
+     * The same structure the post-verification promotion uses, and declared
+     * once here because four places need the identical list: the Form
+     * Request, the controller's column filter, the draft the preview renders
+     * and the API Resource. An empty block is simply not rendered — there is
+     * no separate "hidden" flag to keep in step with the text.
+     *
+     * @var list<string>
+     */
+    public const array MESSAGE_FIELDS = [
+        'subject',
+        'preheader',
+        'eyebrow_text',
+        'heading',
+        'intro_text',
+        'hero_image_url',
+        'hero_url',
+        'cta_button_text',
+        'cta_button_url',
+        'highlight_text',
+        'offer_terms',
+        'secondary_text',
+    ];
+
+    /** Blocks that honour the house `**bold**` syntax when rendered. */
+    public const array RICH_FIELDS = ['intro_text', 'secondary_text'];
+
+    /** The ticket is a row of columns in a 600px email, not a table. */
+    public const int MAX_OFFER_TERMS = 6;
+
     protected $fillable = [
         'name',
         'site_id',
@@ -56,7 +88,16 @@ class BonusTemplate extends Model
         'preheader',
         'from_name',
         'from_email',
-        'body',
+        'eyebrow_text',
+        'heading',
+        'intro_text',
+        'hero_image_url',
+        'hero_url',
+        'cta_button_text',
+        'cta_button_url',
+        'highlight_text',
+        'offer_terms',
+        'secondary_text',
         'audience',
         'recipient_scope',
         'delay_days',
@@ -69,6 +110,7 @@ class BonusTemplate extends Model
     {
         return [
             'bonus_snapshot'   => 'array',
+            'offer_terms'      => 'array',
             'delay_days'       => 'integer',
             'include_existing' => 'boolean',
             'is_active'        => 'boolean',
@@ -135,10 +177,17 @@ class BonusTemplate extends Model
     {
         $blockers = [];
 
-        foreach (['subject' => 'a subject', 'from_name' => 'a from name', 'from_email' => 'a from address', 'body' => 'a message body'] as $field => $label) {
+        foreach (['subject' => 'a subject', 'from_name' => 'a from name', 'from_email' => 'a from address'] as $field => $label) {
             if (trim((string) $this->{$field}) === '') {
                 $blockers[] = 'It needs ' . $label . '.';
             }
+        }
+
+        // Something to say. Either block alone is a message — a heading over a
+        // banner and a ticket is a perfectly good offer email — but a campaign
+        // with neither would send chrome around nothing.
+        if (trim((string) $this->heading) === '' && trim((string) $this->intro_text) === '') {
+            $blockers[] = 'It needs a heading or some intro text.';
         }
 
         if ($this->site === null) {
