@@ -6,11 +6,11 @@ namespace App\BonusTemplates\Console;
 
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Services\BonusSnapshot;
-use App\Models\SpecialOffer;
+use App\Models\Casino;
 use Illuminate\Console\Command;
 
 /**
- * Re-points every frozen snapshot's offer link at the casino that owns it.
+ * Re-points every frozen snapshot's link at the casino the campaign advertises.
  *
  * A campaign built before `{{bonus_url}}` meant the casino's link froze the
  * offer's own `special_offers.affiliate_url` — which is a per-offer landing
@@ -38,22 +38,22 @@ class RelinkBonusTemplates extends Command
         $changed = 0;
 
         BonusTemplate::query()
-            ->whereNotNull('bonus_id')
+            ->whereNotNull('casino_id')
             ->when($this->option('template') !== null, fn ($q) => $q->whereKey((int) $this->option('template')))
-            ->with(['bonus.casino.sites:id'])
+            ->with(['casino.sites:id'])
             ->orderBy('id')
             ->chunkById(100, function ($templates) use ($dryRun, &$changed): void {
                 foreach ($templates as $template) {
-                    $bonus = $template->bonus;
+                    $casino = $template->casino;
 
-                    // The offer is gone. The frozen copy is all this campaign
+                    // The casino is gone. The frozen copy is all this campaign
                     // has, and inventing a link for it would be worse.
-                    if (! $bonus instanceof SpecialOffer) {
+                    if (! $casino instanceof Casino) {
                         continue;
                     }
 
                     $before = trim((string) ($template->bonus_snapshot['affiliate_url'] ?? ''));
-                    $after = BonusSnapshot::linkFor($bonus, (int) $template->site_id);
+                    $after = BonusSnapshot::linkFor($casino, (int) $template->site_id);
 
                     if ($before === $after) {
                         continue;
@@ -68,7 +68,7 @@ class RelinkBonusTemplates extends Command
                         $template->forceFill([
                             'bonus_snapshot' => BonusSnapshot::relink(
                                 $template->bonus_snapshot ?? [],
-                                $bonus,
+                                $casino,
                                 (int) $template->site_id,
                             ),
                         ])->save();

@@ -7,7 +7,7 @@ namespace App\BonusTemplates\Http\Requests;
 use App\BonusTemplates\Http\Requests\Concerns\ValidatesMessageBlocks;
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Services\BonusSnapshot;
-use App\Models\SpecialOffer;
+use App\Models\Casino;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -49,16 +49,12 @@ abstract class BonusTemplateFormRequest extends FormRequest
             'site_id' => [$p, 'integer', 'exists:sites,id'],
 
             /*
-             * The bonus. Nullable so a draft can be started before the offer
-             * exists, and restricted to the SELECTABLE set — everything except
-             * special offers, which this builder is explicitly not for.
-             *
-             * Checked against BonusSnapshot::selectable() rather than a plain
-             * `slug != special-offers`: an UNCATEGORISED offer counts as a
-             * special offer too, and the naive rule lets every one of them
-             * through. See that method's note.
+             * The casino. Nullable so a draft can be started before the brand
+             * is settled, and restricted to the ACTIVE ones — a campaign
+             * advertising a casino the network has switched off would mail a
+             * link to a brand that is no longer listed anywhere.
              */
-            'bonus_id' => ['nullable', 'integer', 'exists:special_offers,id', $this->selectableBonus()],
+            'casino_id' => ['nullable', 'integer', 'exists:casinos,id', $this->selectableCasino()],
 
             'subject'   => [$p, 'string', 'max:255'],
             'from_name' => [$p, 'string', 'max:255'],
@@ -158,19 +154,17 @@ abstract class BonusTemplateFormRequest extends FormRequest
     }
 
     /** Rejects a special offer (including an uncategorised one) as the bonus. */
-    private function selectableBonus(): callable
+    private function selectableCasino(): callable
     {
         return static function (string $attribute, mixed $value, callable $fail): void {
             if ($value === null || $value === '') {
                 return;
             }
 
-            $exists = BonusSnapshot::selectable(SpecialOffer::query())
-                ->whereKey($value)
-                ->exists();
+            $exists = BonusSnapshot::selectable(Casino::query())->whereKey($value)->exists();
 
             if (! $exists) {
-                $fail('That bonus is a special offer. This builder is for the other bonus types.');
+                $fail('That casino is switched off, so a campaign cannot advertise it.');
             }
         };
     }

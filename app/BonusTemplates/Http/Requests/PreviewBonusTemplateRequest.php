@@ -34,10 +34,10 @@ class PreviewBonusTemplateRequest extends FormRequest
     {
         return [
             'site_id'   => ['required', 'integer', 'exists:sites,id'],
-            // Not restricted to the selectable set here: a preview renders
+            // Not restricted to the ACTIVE casinos here: a preview renders
             // whatever is on screen, and the save requests are what refuse a
-            // special offer. A preview must never be the stricter of the two.
-            'bonus_id'  => ['nullable', 'integer', 'exists:special_offers,id'],
+            // hidden one. A preview must never be the stricter of the two.
+            'casino_id' => ['nullable', 'integer', 'exists:casinos,id'],
             'subject'   => ['nullable', 'string', 'max:255'],
             'from_name' => ['nullable', 'string', 'max:255'],
             // Not `email`: the pane renders while the address is being typed.

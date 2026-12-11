@@ -198,10 +198,14 @@ class OperatorVerifyEmailTest extends TestCase
 
         $html = $this->render($this->brandSite());
 
-        $this->assertStringContainsString('Betpulsehq is part of the Winpalack network.', $html);
-        $this->assertStringContainsString('selected by Winpalack', $html);
-        // The operated-by line, then the operator's identity line.
+        /*
+         * WHO OPERATES THE BRAND, in the body copy — not only in the small
+         * print at the bottom. It used to read "Betpulsehq is part of the
+         * Winpalack network", which describes a relationship without saying
+         * who answers for the mail.
+         */
         $this->assertStringContainsString('Betpulsehq is operated by Winpalack.', $html);
+        $this->assertStringContainsString('selected by Winpalack', $html);
         $this->assertStringContainsString('Winpalack, 12 Example Road, London, W1A 1AA', $html);
         $this->assertStringContainsString('© ' . now()->year . ' Winpalack. All rights reserved.', $html);
     }
@@ -468,7 +472,7 @@ class OperatorVerifyEmailTest extends TestCase
         $fresh = $template->refresh();
 
         // The copy moved …
-        $this->assertStringContainsString('part of the {{operator_name}} network', (string) $fresh->offer_text);
+        $this->assertStringContainsString('{{operator_line}}', (string) $fresh->offer_text);
         $this->assertSame('{{operator_name}}, {{operator_address}}', $fresh->postal_address);
         // … and the per-site identity did not. This is the whole point.
         $this->assertSame('Betpulsehq Team', $fresh->from_name);

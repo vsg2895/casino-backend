@@ -9,15 +9,15 @@ use App\BonusTemplates\Http\Requests\SendTestBonusTemplateRequest;
 use App\BonusTemplates\Http\Requests\SendTestDraftBonusTemplateRequest;
 use App\BonusTemplates\Http\Requests\StoreBonusTemplateRequest;
 use App\BonusTemplates\Http\Requests\UpdateBonusTemplateRequest;
-use App\BonusTemplates\Http\Resources\BonusOptionResource;
+use App\BonusTemplates\Http\Resources\CasinoOptionResource;
 use App\BonusTemplates\Http\Resources\BonusTemplateResource;
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Services\BonusSnapshot;
 use App\BonusTemplates\Services\BonusTemplateEmailService;
 use App\BonusTemplates\Services\BonusTemplateTestSender;
 use App\Http\Controllers\Controller;
-use App\Models\SpecialOffer;
 use App\Models\SitePromotionEmail;
+use App\Models\Casino;
 use App\Models\Site;
 use App\Services\Mail\PromotionTestSendResult;
 use Illuminate\Http\JsonResponse;
@@ -68,7 +68,12 @@ class BonusTemplateController extends Controller
             // `recipientSites` too: the list screen prints "N selected sites",
             // and an unloaded relation makes the resource omit the ids, which
             // the screen reads as a selection of zero.
-            ->with(['site:id,name,slug,domain', 'bonus', 'bonus.casino:id,name,affiliate_url', 'bonus.casino.sites:id', 'recipientSites:id'])
+            ->with(['site:id,name,slug,domain',
+                // The WHOLE casino, not a column list: the "has changed since"
+                // badge re-takes a snapshot per row, and a snapshot reads the
+                // description and both images as well as the name and the bonus.
+                // A narrow select made every campaign look stale for ever.
+                'casino', 'casino.sites:id', 'recipientSites:id'])
             ->withCount(['sentSends', 'failedSends', 'queuedSends'])
             ->when($request->filled('search'), function ($query) use ($request): void {
                 $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], trim((string) $request->query('search')));
@@ -133,7 +138,7 @@ class BonusTemplateController extends Controller
         $template = DB::transaction(function () use ($data): BonusTemplate {
             $template = new BonusTemplate($this->fields($data));
             $template->bonus_snapshot = BonusSnapshot::take(
-                $this->bonusFor($data['bonus_id'] ?? null),
+                $this->casinoFor($data['casino_id'] ?? null),
                 (int) $data['site_id'],
             );
             $template->is_active = false;
@@ -151,7 +156,7 @@ class BonusTemplateController extends Controller
      * Save edits.
      *
      * Note what re-snapshots and what does not: the snapshot is retaken ONLY
-     * when `bonus_id` actually changes value. Saving the same bonus after it
+     * when `casino_id` actually changes value. Saving the same casino after it
      * was edited elsewhere keeps the frozen copy, which is the behaviour the
      * whole snapshot design exists for.
      */
@@ -160,8 +165,8 @@ class BonusTemplateController extends Controller
         $data = $request->validated();
 
         DB::transaction(function () use ($data, $bonusTemplate): void {
-            $changingBonus = array_key_exists('bonus_id', $data)
-                && (int) ($data['bonus_id'] ?? 0) !== (int) ($bonusTemplate->bonus_id ?? 0);
+            $changingBonus = array_key_exists('casino_id', $data)
+                && (int) ($data['casino_id'] ?? 0) !== (int) ($bonusTemplate->casino_id ?? 0);
 
             // The brand decides the offer link, so moving the campaign to
             // another site has to move the link with it — and ONLY the link.
@@ -173,13 +178,13 @@ class BonusTemplateController extends Controller
 
             if ($changingBonus) {
                 $bonusTemplate->bonus_snapshot = BonusSnapshot::take(
-                    $this->bonusFor($data['bonus_id'] ?? null),
+                    $this->casinoFor($data['casino_id'] ?? null),
                     (int) $bonusTemplate->site_id,
                 );
             } elseif ($changingBrand) {
                 $bonusTemplate->bonus_snapshot = BonusSnapshot::relink(
                     $bonusTemplate->bonus_snapshot ?? [],
-                    $this->bonusFor($bonusTemplate->bonus_id),
+                    $this->casinoFor($bonusTemplate->casino_id),
                     (int) $bonusTemplate->site_id,
                 );
             }
@@ -291,22 +296,22 @@ class BonusTemplateController extends Controller
      */
     public function refreshBonus(BonusTemplate $bonusTemplate): JsonResponse
     {
-        if ($bonusTemplate->bonus_id === null) {
+        if ($bonusTemplate->casino_id === null) {
             return response()->json([
-                'message' => 'This campaign has no bonus attached, so there is nothing to refresh from.',
+                'message' => 'This campaign has no casino attached, so there is nothing to refresh from.',
             ], 422);
         }
 
-        $bonus = $this->bonusFor($bonusTemplate->bonus_id);
+        $casino = $this->casinoFor($bonusTemplate->casino_id);
 
-        if ($bonus === null) {
+        if ($casino === null) {
             return response()->json([
-                'message' => 'That bonus no longer exists. The frozen copy is kept — pick another bonus to change it.',
+                'message' => 'That casino no longer exists. The frozen copy is kept — pick another casino to change it.',
             ], 422);
         }
 
         $bonusTemplate->forceFill([
-            'bonus_snapshot' => BonusSnapshot::take($bonus, (int) $bonusTemplate->site_id),
+            'bonus_snapshot' => BonusSnapshot::take($casino, (int) $bonusTemplate->site_id),
         ])->save();
 
         return response()->json(['data' => new BonusTemplateResource($this->loaded($bonusTemplate->refresh()))]);
@@ -336,7 +341,7 @@ class BonusTemplateController extends Controller
     {
         $data = $request->validated();
         $snapshot = BonusSnapshot::take(
-            $this->bonusFor($data['bonus_id'] ?? null),
+            $this->casinoFor($data['casino_id'] ?? null),
             (int) $data['site_id'],
         );
 
@@ -387,7 +392,7 @@ class BonusTemplateController extends Controller
     ): JsonResponse {
         $data = $request->validated();
         $snapshot = BonusSnapshot::take(
-            $this->bonusFor($data['bonus_id'] ?? null),
+            $this->casinoFor($data['casino_id'] ?? null),
             (int) $data['site_id'],
         );
 
@@ -422,30 +427,31 @@ class BonusTemplateController extends Controller
     /**
      * The bonuses this builder may choose from.
      *
-     * Everything EXCEPT special offers — and that exclusion is not a slug
-     * comparison, because an uncategorised offer counts as a special offer too.
-     * See {@see BonusSnapshot::selectable()}.
+     * The ACTIVE ones, by name, each carrying the bonus line the campaign
+     * will advertise. See {@see BonusSnapshot::selectable()}.
      */
-    public function bonusOptions(Request $request): AnonymousResourceCollection
+    public function casinoOptions(Request $request): AnonymousResourceCollection
     {
-        $offers = BonusSnapshot::selectable(SpecialOffer::query())
-            ->with(['bonusCategory:id,name,slug', 'casino:id,name,affiliate_url', 'casino.sites:id'])
+        $casinos = BonusSnapshot::selectable(Casino::query())
+            // `sites` carries this brand's affiliate override, which is what
+            // each row's resolved link is read from — one query for the page
+            // rather than one per row.
+            ->with('sites:id')
             ->when($request->filled('search'), function ($query) use ($request): void {
                 $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], trim((string) $request->query('search')));
 
-                // The casino too, not just the title: bonus titles repeat
-                // across brands, so the casino is how an operator usually
-                // knows the offer — and it is what the picker invites them
-                // to type.
+                // The bonus line as well as the name: an operator who
+                // remembers "260 FS" and not which brand ran it should still
+                // find it.
                 $query->where(static function ($q) use ($term): void {
-                    $q->where('special_offers.title', 'like', '%' . $term . '%')
-                        ->orWhereHas('casino', static fn ($c) => $c->where('casinos.name', 'like', '%' . $term . '%'));
+                    $q->where('casinos.name', 'like', '%' . $term . '%')
+                        ->orWhere('casinos.bonuses', 'like', '%' . $term . '%');
                 });
             })
-            ->orderBy('title')
+            ->orderBy('name')
             ->get();
 
-        return BonusOptionResource::collection($offers);
+        return CasinoOptionResource::collection($casinos);
     }
 
     /**
@@ -513,7 +519,7 @@ class BonusTemplateController extends Controller
         return array_intersect_key($data, array_flip([
             'name',
             'site_id',
-            'bonus_id',
+            'casino_id',
             'from_name',
             'from_email',
             ...BonusTemplate::MESSAGE_FIELDS,
@@ -551,14 +557,19 @@ class BonusTemplateController extends Controller
         )));
     }
 
-    /** The offer, restricted to the selectable set so nothing can slip past. */
-    private function bonusFor(mixed $bonusId): ?SpecialOffer
+    /** The casino, restricted to the selectable set so nothing slips past. */
+    private function casinoFor(mixed $casinoId): ?Casino
     {
-        if ($bonusId === null || $bonusId === '') {
+        if ($casinoId === null || $casinoId === '') {
             return null;
         }
 
-        return BonusSnapshot::selectable(SpecialOffer::query())->whereKey($bonusId)->first();
+        // The brand override behind {{bonus_url}} is read from this relation
+        // when it is loaded, which keeps a save to one query rather than two.
+        return BonusSnapshot::selectable(Casino::query())
+            ->with('sites:id')
+            ->whereKey($casinoId)
+            ->first();
     }
 
     /** "Welcome offer" → "Welcome offer (copy)", without growing forever. */
@@ -577,7 +588,12 @@ class BonusTemplateController extends Controller
     /** Everything the resource needs, in one place so no endpoint forgets a piece. */
     private function loaded(BonusTemplate $template): BonusTemplate
     {
-        return $template->load(['site:id,name,slug,domain', 'bonus', 'bonus.casino:id,name,affiliate_url', 'bonus.casino.sites:id', 'recipientSites:id'])
+        return $template->load(['site:id,name,slug,domain',
+                // The WHOLE casino, not a column list: the "has changed since"
+                // badge re-takes a snapshot per row, and a snapshot reads the
+                // description and both images as well as the name and the bonus.
+                // A narrow select made every campaign look stale for ever.
+                'casino', 'casino.sites:id', 'recipientSites:id'])
             ->loadCount(['sentSends', 'failedSends', 'queuedSends']);
     }
 }

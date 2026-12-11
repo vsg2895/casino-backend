@@ -5,12 +5,27 @@ declare(strict_types=1);
 namespace App\BonusTemplates\Services;
 
 use App\Models\Casino;
-use App\Models\SpecialOffer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Freezes a bonus's fields onto a template, and turns them into placeholders.
+ * Freezes a CASINO's bonus onto a template, and turns it into placeholders.
+ *
+ * ── Why a casino and not one of its offers ──────────────────────────────────
+ *
+ * A campaign is about a brand and the headline bonus it advertises — the
+ * `casinos.bonuses` field, "60% + 260 FS" — not one row of its offer list.
+ * Choosing between "Daily Cashback" and "Crypto Weekend Reload" before
+ * writing a word was a decision the builder invented. Every casino carries
+ * exactly one of these lines, so the picker lists casinos.
+ *
+ * The `{{bonus_*}}` names did not change, so copy already written against
+ * them keeps working: `{{bonus_title}}` is the casino's name, `{{bonus_amount}}`
+ * its bonus line, with `{{casino_name}}` and `{{casino_bonus}}` as aliases for
+ * copy written from here on. The offer-only fields — code, wagering, min
+ * deposit, max cashout, expiry, terms — have no casino equivalent and resolve
+ * to EMPTY, which is the rule this class already applied to a field an offer
+ * did not carry.
  *
  * ── Why a snapshot ──────────────────────────────────────────────────────────
  *
@@ -49,28 +64,40 @@ final class BonusSnapshot
     ];
 
     /**
-     * Bonuses the builder may choose from: everything EXCEPT special offers.
+     * Where each snapshot field comes from on a casino.
      *
-     * THE SUBTLETY. `SpecialOffer::isSpecialOffer()` counts an UNCATEGORISED
-     * offer as a special offer — deliberately, and the admin's own helper text
-     * promises it. So excluding special offers is not
-     * `where('slug', '!=', 'special-offers')`; that leaves every uncategorised
-     * offer in the list. This is the exact inverse of
-     * `SpecialOffer::scopeSpecialOffers()`: it must have a category, and that
-     * category must not be the special-offers one.
+     * Six of {@see FIELDS} are absent on purpose — `bonus_code`,
+     * `wagering_requirement`, `min_deposit`, `max_cashout`, `expires_at` and
+     * `terms_url` are terms of ONE offer, and a casino's headline bonus has
+     * none. They stay in the snapshot as empty strings, so a template written
+     * against `{{bonus_code}}` renders a blank instead of leaking the
+     * placeholder into an inbox.
      *
-     * @param  Builder<SpecialOffer>  $query
-     * @return Builder<SpecialOffer>
+     * @var array<string, string>
+     */
+    private const array FROM_CASINO = [
+        'title'         => 'name',
+        'bonuses'       => 'bonuses',
+        'affiliate_url' => 'affiliate_url',
+        'description'   => 'description',
+        'image_path'    => 'image_path',
+        'banner_image'  => 'banner_image',
+    ];
+
+    /**
+     * Casinos the builder may choose from: the ACTIVE ones.
+     *
+     * No attachment filter. A campaign's branding site and its recipients are
+     * two different things here, so a casino not attached to the branding site
+     * is still one this network can advertise — refusing it would be the
+     * builder deciding something nobody asked it to.
+     *
+     * @param  Builder<Casino>  $query
+     * @return Builder<Casino>
      */
     public static function selectable(Builder $query): Builder
     {
-        return $query
-            ->whereNotNull('special_offers.bonus_category_id')
-            ->whereHas('bonusCategory', static fn (Builder $c): Builder => $c->where(
-                'bonus_categories.slug',
-                '!=',
-                SpecialOffer::SPECIAL_OFFERS_SLUG,
-            ));
+        return $query->where('casinos.active', true);
     }
 
     /**
@@ -84,22 +111,19 @@ final class BonusSnapshot
      *
      * @return array<string, string>
      */
-    public static function take(?SpecialOffer $bonus, ?int $brandingSiteId = null): array
+    public static function take(?Casino $casino, ?int $brandingSiteId = null): array
     {
         $snapshot = [];
 
         foreach (self::FIELDS as $field) {
-            $value = $bonus?->{$field};
+            $column = self::FROM_CASINO[$field] ?? null;
+            $value = $column === null ? null : $casino?->{$column};
 
-            $snapshot[$field] = match (true) {
-                $value === null   => '',
-                $field === 'expires_at' => $bonus?->expires_at?->toDateString() ?? '',
-                default           => trim((string) $value),
-            };
+            $snapshot[$field] = $value === null ? '' : trim((string) $value);
         }
 
-        if ($bonus !== null) {
-            $snapshot['affiliate_url'] = self::linkFor($bonus, $brandingSiteId);
+        if ($casino !== null) {
+            $snapshot['affiliate_url'] = self::linkFor($casino, $brandingSiteId);
         }
 
         return $snapshot;
@@ -117,7 +141,7 @@ final class BonusSnapshot
      * @param  array<string, mixed>  $snapshot
      * @return array<string, string>
      */
-    public static function relink(array $snapshot, ?SpecialOffer $bonus, ?int $brandingSiteId): array
+    public static function relink(array $snapshot, ?Casino $casino, ?int $brandingSiteId): array
     {
         $out = [];
 
@@ -125,50 +149,30 @@ final class BonusSnapshot
             $out[$field] = trim((string) ($snapshot[$field] ?? ''));
         }
 
-        if ($bonus !== null) {
-            $out['affiliate_url'] = self::linkFor($bonus, $brandingSiteId);
+        if ($casino !== null) {
+            $out['affiliate_url'] = self::linkFor($casino, $brandingSiteId);
         }
 
         return $out;
     }
 
     /**
-     * Where `{{bonus_url}}` points: THE CASINO THE BONUS BELONGS TO.
+     * Where `{{bonus_url}}` points: the casino, resolved for this brand.
      *
-     * Not the offer's own `affiliate_url`. That column is a per-offer landing
-     * page and operators fill it with whatever the offer was imported with —
-     * the row that prompted this pointed at a review page on a third-party
-     * site, so a Bitstarz bonus mailed a link that was not Bitstarz. A bonus
-     * email is an invitation to the casino, so it links to the casino.
-     *
-     * Which casino link, in the same order a public page resolves it:
-     *
-     * 1. this brand's override in `casino_site` — what that site's own pages
-     *    link out with, so the email is attributed like the rest of the brand;
-     * 2. the casino's own `affiliate_url`;
-     * 3. the offer's URL, only if the casino carries none at all. An email
-     *    with an empty href is worse than one pointing at the offer page.
+     * The same order a public page uses — this brand's `casino_site`
+     * override, so the email is attributed like the rest of the brand, then
+     * the casino's own `affiliate_url`. It used to have a third step, the
+     * OFFER's own URL, and dropping it is the point of this change: that
+     * column is a per-offer landing page holding whatever the offer was
+     * imported with, and in the row that prompted all of this it was a review
+     * page on a third-party site, so a BitStarz bonus mailed a link that was
+     * not BitStarz.
      */
-    public static function linkFor(SpecialOffer $bonus, ?int $brandingSiteId): string
+    public static function linkFor(Casino $casino, ?int $brandingSiteId): string
     {
-        $own = trim((string) $bonus->affiliate_url);
-
-        $bonus->loadMissing('casino');
-        $casino = $bonus->casino;
-
-        if (! $casino instanceof Casino) {
-            return $own;
-        }
-
         $override = $brandingSiteId === null ? null : self::brandOverride($casino, $brandingSiteId);
 
-        if ($override !== null) {
-            return $override;
-        }
-
-        $default = trim((string) $casino->affiliate_url);
-
-        return $default !== '' ? $default : $own;
+        return $override ?? trim((string) $casino->affiliate_url);
     }
 
     /**
@@ -227,6 +231,14 @@ final class BonusSnapshot
         $out['bonus_url'] = $out['bonus_affiliate_url'];
         $out['bonus_expiry'] = $out['bonus_expires_at'];
         $out['bonus_terms'] = $out['bonus_terms_url'];
+
+        /*
+         * Aliases for the two fields a CASINO actually carries, so copy
+         * written from here on can say what it means. The `{{bonus_*}}` names
+         * above stay for every template already written against them.
+         */
+        $out['casino_name'] = $out['bonus_title'];
+        $out['casino_bonus'] = $out['bonus_bonuses'];
 
         return $out;
     }

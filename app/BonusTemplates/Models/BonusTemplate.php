@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\BonusTemplates\Models;
 
 use App\Models\Site;
-use App\Models\SpecialOffer;
+use App\Models\Casino;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -82,7 +82,7 @@ class BonusTemplate extends Model
     protected $fillable = [
         'name',
         'site_id',
-        'bonus_id',
+        'casino_id',
         'bonus_snapshot',
         'subject',
         'preheader',
@@ -124,9 +124,10 @@ class BonusTemplate extends Model
         return $this->belongsTo(Site::class);
     }
 
-    public function bonus(): BelongsTo
+    /** The casino this campaign advertises, and whose bonus line it carries. */
+    public function casino(): BelongsTo
     {
-        return $this->belongsTo(SpecialOffer::class, 'bonus_id');
+        return $this->belongsTo(Casino::class);
     }
 
     /** Only consulted while `recipient_scope` is `selected_sites`. */

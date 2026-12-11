@@ -8,7 +8,7 @@ use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Models\BonusTemplateSend;
 use App\BonusTemplates\Services\BonusSnapshot;
 use App\BonusTemplates\Services\BonusTemplateEmailService;
-use App\Models\{BonusCategory, Casino, ForumUser, Newsletter, Site, SpecialOffer, Unsubscribe};
+use App\Models\{Casino, ForumUser, Newsletter, Site, Unsubscribe};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
@@ -77,16 +77,13 @@ class BonusTemplateDispatchTest extends TestCase
         return $site;
     }
 
-    private function bonus(string $title = 'Weekend Reload', ?string $categorySlug = 'free-spins'): SpecialOffer
+    /** A casino with the one field a campaign is about: its bonus line. */
+    private function casino(string $name = 'BitStarz', string $bonuses = '60% + 260 FS'): Casino
     {
-        $category = $categorySlug === null
-            ? null
-            : BonusCategory::query()->firstOrCreate(['slug' => $categorySlug], ['name' => ucfirst($categorySlug)]);
-
-        return SpecialOffer::factory()->create([
-            'casino_id'         => Casino::factory()->create()->id,
-            'bonus_category_id' => $category?->id,
-            'title'             => $title,
+        return Casino::factory()->create([
+            'name'    => $name,
+            'bonuses' => $bonuses,
+            'active'  => true,
         ]);
     }
 
@@ -168,20 +165,17 @@ class BonusTemplateDispatchTest extends TestCase
 
     // ── The bonus picker ────────────────────────────────────────────────────
 
-    public function test_the_picker_excludes_special_offers_and_uncategorised_offers(): void
+    public function test_the_picker_offers_the_active_casinos_only(): void
     {
-        $free = $this->bonus('Free Spins Friday', 'free-spins');
-        $special = $this->bonus('Headline Offer', SpecialOffer::SPECIAL_OFFERS_SLUG);
-        // THE TRAP. SpecialOffer::isSpecialOffer() counts an uncategorised
-        // offer AS a special offer — deliberately, and the admin's helper text
-        // promises it. A naive `slug != 'special-offers'` would list this one.
-        $uncategorised = $this->bonus('No Category', null);
+        $live = $this->casino('Alpha Casino');
+        $hidden = $this->casino('Hidden Casino');
+        $hidden->forceFill(['active' => false])->save();
 
-        $ids = BonusSnapshot::selectable(SpecialOffer::query())->pluck('id')->all();
+        $ids = BonusSnapshot::selectable(Casino::query())->pluck('id')->all();
 
-        $this->assertContains($free->id, $ids);
-        $this->assertNotContains($special->id, $ids);
-        $this->assertNotContains($uncategorised->id, $ids, 'an uncategorised offer IS a special offer here');
+        $this->assertContains($live->id, $ids);
+        // A campaign cannot advertise a brand the network has switched off.
+        $this->assertNotContains($hidden->id, $ids);
     }
 
     // ── Timing ──────────────────────────────────────────────────────────────
@@ -440,44 +434,43 @@ class BonusTemplateDispatchTest extends TestCase
         });
     }
 
-    public function test_a_bonus_field_the_offer_does_not_carry_renders_empty(): void
+    public function test_a_bonus_field_a_casino_does_not_carry_renders_empty(): void
     {
         $site = $this->site('winpalack', 'Winpalack');
-        $bonus = $this->bonus('Weekend Reload', 'free-spins');
-        $bonus->forceFill(['bonus_code' => null, 'min_deposit' => null])->save();
+        $casino = $this->casino('BitStarz');
 
         $template = $this->template($site, [
             'delay_days'     => 1,
-            'bonus_id'       => $bonus->id,
-            'bonus_snapshot' => BonusSnapshot::take($bonus->refresh()),
+            'casino_id'      => $casino->id,
+            'bonus_snapshot' => BonusSnapshot::take($casino),
             'intro_text'     => 'Title: {{bonus_title}} Code: [{{bonus_code}}] Min: [{{bonus_min_deposit}}]',
         ]);
 
         $html = app(BonusTemplateEmailService::class)->previewMail($template)->render();
 
-        $this->assertStringContainsString('Title: Weekend Reload', $html);
+        $this->assertStringContainsString('Title: BitStarz', $html);
         // Empty, not "N/A", not invented, and never the raw placeholder.
         $this->assertStringContainsString('Code: []', $html);
         $this->assertStringContainsString('Min: []', $html);
         $this->assertStringNotContainsString('{{', $html);
     }
 
-    public function test_the_snapshot_does_not_follow_later_edits_to_the_bonus(): void
+    public function test_the_snapshot_does_not_follow_later_edits_to_the_casino(): void
     {
         $site = $this->site('winpalack', 'Winpalack');
-        $bonus = $this->bonus('Original Title', 'free-spins');
+        $casino = $this->casino('Original Name');
 
         $template = $this->template($site, [
-            'bonus_id'       => $bonus->id,
-            'bonus_snapshot' => BonusSnapshot::take($bonus),
+            'casino_id'      => $casino->id,
+            'bonus_snapshot' => BonusSnapshot::take($casino),
             'intro_text'     => 'Offer: {{bonus_title}}',
         ]);
 
-        $bonus->forceFill(['title' => 'Edited Later'])->save();
+        $casino->forceFill(['name' => 'Edited Later'])->save();
 
         $html = app(BonusTemplateEmailService::class)->previewMail($template->refresh())->render();
 
-        $this->assertStringContainsString('Offer: Original Title', $html);
+        $this->assertStringContainsString('Offer: Original Name', $html);
         $this->assertStringNotContainsString('Edited Later', $html);
     }
 

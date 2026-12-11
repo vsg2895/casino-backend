@@ -269,7 +269,7 @@ Route::prefix('v1')->group(function () {
         Route::get('bonus-templates/count', [BonusTemplateController::class, 'count']);
         // The offers this builder may choose from — everything EXCEPT special
         // offers, which is not a slug test; see BonusSnapshot::selectable().
-        Route::get('bonus-templates/bonus-options', [BonusTemplateController::class, 'bonusOptions']);
+        Route::get('bonus-templates/casino-options', [BonusTemplateController::class, 'casinoOptions']);
         // Sender fields a new campaign is PRE-FILLED from, read (never written)
         // from that site's Promotion Emails row.
         Route::get('bonus-templates/sender-defaults/{site}', [BonusTemplateController::class, 'senderDefaults']);

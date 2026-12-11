@@ -110,10 +110,23 @@ class SiteVerifyEmail extends Model
             'header_subtitle'   => 'One quick step to confirm it’s really you.',
             'heading'           => 'Confirm your email address',
             'intro_text'        => 'Please confirm your email address to activate your **{{site_name}}** subscription.',
-            // The network line. This is the one paragraph that says the site is
-            // not alone, and it names the operator twice on purpose: once as
-            // the network, once as who picked the offers.
-            'offer_text'        => '{{site_name}} is part of the {{operator_name}} network. Once verified, you\'ll receive exclusive casino offers and free-spin bonuses selected by {{operator_name}}.',
+            /*
+             * WHO OPERATES THIS BRAND, said plainly, in the one email a
+             * subscriber reads before trusting anything else we send.
+             *
+             * `{{operator_line}}` renders "Roulettingo is operated by
+             * Winpalack." — the same sentence the sites print, from the same
+             * place, so correcting the operator's name in the admin fixes
+             * every brand's email at once. It also honours the per-site
+             * "Show operated-by line" switch, and resolves to an empty string
+             * when that is off: HTML collapses the leading space, so the
+             * paragraph still reads correctly as one sentence.
+             *
+             * It replaced "{{site_name}} is part of the {{operator_name}}
+             * network", which described a relationship without ever saying
+             * who answers for the mail.
+             */
+            'offer_text'        => '{{operator_line}} Once verified, you\'ll receive exclusive casino offers and free-spin bonuses selected by {{operator_name}}.',
             'spam_notice'       => "If you didn't request this, you can safely ignore this email.",
             'footer_note'       => 'You received this email because an address was registered at {{site_name}}.',
             // The CAN-SPAM identity line, and it identifies the OPERATOR: the

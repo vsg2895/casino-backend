@@ -37,23 +37,19 @@ class BonusTemplateResource extends JsonResource
                 ],
             ),
 
-            'bonus_id' => $this->bonus_id,
+            'casino_id' => $this->casino_id,
             // Null once the offer has been deleted. The snapshot below is what
             // the email renders from, so losing this does not break the
             // template — it only removes the "Refresh from bonus" source.
-            'bonus'    => $this->whenLoaded(
-                'bonus',
-                fn (): ?array => $this->bonus === null ? null : [
-                    'id'    => $this->bonus->id,
-                    'title' => $this->bonus->title,
-                    'slug'  => $this->bonus->slug,
-
-                    // WHICH casino's bonus. Titles repeat across brands —
-                    // "Daily Cashback" exists on half of them — so a title on
-                    // its own does not identify the offer a campaign carries.
-                    'casino' => $this->bonus->relationLoaded('casino') && $this->bonus->casino !== null
-                        ? ['id' => $this->bonus->casino->id, 'name' => $this->bonus->casino->name]
-                        : null,
+            'casino'   => $this->whenLoaded(
+                'casino',
+                fn (): ?array => $this->casino === null ? null : [
+                    'id'   => $this->casino->id,
+                    'name' => $this->casino->name,
+                    'slug' => $this->casino->slug,
+                    // The headline bonus, which is what the campaign is
+                    // about — the list screen names both.
+                    'bonuses' => $this->casino->bonuses,
                 ],
             ),
 
@@ -69,7 +65,7 @@ class BonusTemplateResource extends JsonResource
              * — what the "Refresh from bonus" button is for. Only computed when
              * the bonus is loaded; absent is not "fresh", it is "not asked".
              */
-            'bonus_is_stale' => $this->whenLoaded('bonus', fn (): bool => $this->snapshotIsStale()),
+            'bonus_is_stale' => $this->whenLoaded('casino', fn (): bool => $this->snapshotIsStale()),
 
             'from_name'  => $this->from_name,
             'from_email' => $this->from_email,
@@ -140,14 +136,14 @@ class BonusTemplateResource extends JsonResource
      */
     private function snapshotIsStale(): bool
     {
-        if ($this->bonus === null) {
+        if ($this->casino === null) {
             return false;
         }
 
         $stored = $this->bonus_snapshot ?? [];
         // The branding site, because it decides the offer link: a campaign
         // moved to another brand IS stale until the link is re-resolved.
-        $live = BonusSnapshot::take($this->bonus, (int) $this->site_id);
+        $live = BonusSnapshot::take($this->casino, (int) $this->site_id);
 
         foreach ($live as $field => $value) {
             if (trim((string) ($stored[$field] ?? '')) !== $value) {
