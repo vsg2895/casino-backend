@@ -81,6 +81,12 @@ class VerificationPromotionEmailResource extends JsonResource
             // Read-only: the brand site's active Social Links the Follow row
             // shows. Managed on the admin's Social Links page, not here.
             'social_links'              => app(PostVerificationPromotionEmailService::class)->socialLinks(),
+            // Read-only: the public origin this email is SENT AS — the fixed
+            // brand's, never the subscriber's site, exactly as {{site_url}}
+            // resolves here. The editor writes an uploaded hero image under it
+            // (`<brand_site_url>/media/<path>`) so the artwork is served from
+            // the sending domain rather than from the shared API host.
+            'brand_site_url'            => PostVerificationPromotionEmailService::brand()['site_url'],
             'affiliate_disclosure_text' => $this->affiliate_disclosure_text,
             // Footer legal / contact lines
             'reason_text'               => $this->reason_text,
