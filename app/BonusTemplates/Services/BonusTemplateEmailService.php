@@ -35,6 +35,12 @@ final class BonusTemplateEmailService
      *
      * @return array<string, string>
      */
+    /**
+     * What `SitePromotionEmail::defaultsFor()` writes into every branding row.
+     * Compared against, never displayed as a "choice" — see unsubscribeLabel().
+     */
+    private const string DEFAULT_UNSUBSCRIBE_LABEL = 'Unsubscribe';
+
     public function context(BonusTemplate $template, Site $brandingSite, string $email, string $unsubscribeUrl): array
     {
         return [
@@ -155,11 +161,48 @@ final class BonusTemplateEmailService
             postalAddress: $replace($branding->postal_address),
             contactEmail: $replace($branding->contact_email),
             copyright: $replace($branding->copyright_text),
-            unsubscribeLabel: trim((string) $branding->unsubscribe_label) !== ''
-                ? (string) $branding->unsubscribe_label
-                : 'Unsubscribe',
+            unsubscribeLabel: self::unsubscribeLabel($branding, $context),
             oneClickUrl: $oneClickUrl,
         );
+    }
+
+    /**
+     * What the footer link SAYS, which has to match what it DOES.
+     *
+     * This stream's opt-out is per casino: pressing it stops this brand's
+     * bonus campaigns and leaves the newsletter, promotion and verification
+     * mail running. A bare "Unsubscribe" promises the opposite, and a reader
+     * who presses it and keeps hearing from us reports the next message as
+     * spam rather than pressing it again — which costs the sending domain far
+     * more than the one address would have.
+     *
+     * So the default names the brand. The branding row's own
+     * `unsubscribe_label` still wins when the operator has set one: those are
+     * their words and this is not the place to overrule them — but that field
+     * belongs to the PROMOTION template, whose link is global, so a custom
+     * label written for that stream will understate what this one does.
+     */
+    private static function unsubscribeLabel(SitePromotionEmail $branding, array $context): string
+    {
+        $custom = trim((string) $branding->unsubscribe_label);
+        $casino = trim((string) ($context['bonus_title'] ?? ''));
+
+        /*
+         * A label equal to the shared DEFAULT is not a choice.
+         *
+         * `SitePromotionEmail::defaultsFor()` stores the literal 'Unsubscribe'
+         * on every row, so "the operator set one" cannot be read as "the field
+         * is non-empty" — every site would match and the casino-aware wording
+         * below would never appear anywhere. Only a label somebody actually
+         * changed outranks it.
+         */
+        $chosen = $custom !== '' && $custom !== self::DEFAULT_UNSUBSCRIBE_LABEL;
+
+        if ($chosen || $casino === '') {
+            return $custom !== '' ? $custom : self::DEFAULT_UNSUBSCRIBE_LABEL;
+        }
+
+        return 'Unsubscribe from ' . $casino . ' offers';
     }
 
     /**

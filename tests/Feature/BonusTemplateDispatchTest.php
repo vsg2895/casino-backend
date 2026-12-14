@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\BonusTemplates\Models\BonusCasinoUnsubscribe;
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Models\BonusTemplateSend;
 use App\BonusTemplates\Services\BonusSnapshot;
@@ -93,6 +94,9 @@ class BonusTemplateDispatchTest extends TestCase
         $template = BonusTemplate::create([
             'name'            => 'Reload campaign',
             'site_id'         => $branding->id,
+            // Passed through rather than dropped: the per-casino opt-out is
+            // keyed on it, so a test that names a casino must get one.
+            'casino_id'       => $attrs['casino_id'] ?? null,
             'bonus_id'        => $attrs['bonus_id'] ?? null,
             'bonus_snapshot'  => $attrs['bonus_snapshot'] ?? BonusSnapshot::take(null),
             'subject'         => $attrs['subject'] ?? 'A bonus from {{site_name}}',
@@ -474,24 +478,168 @@ class BonusTemplateDispatchTest extends TestCase
         $this->assertStringNotContainsString('Edited Later', $html);
     }
 
-    public function test_the_unsubscribe_link_uses_the_recipients_own_existing_token(): void
+    public function test_the_unsubscribe_link_uses_this_sends_own_token(): void
     {
+        /*
+         * It used to use the RECIPIENT's promotion token. That token resolves
+         * to a person and nothing else, so the endpoint could not tell which
+         * casino the reader was looking at — and, worse, it WAS the promotion
+         * stream's own token, so pressing unsubscribe in a bonus email
+         * silenced the newsletter too.
+         *
+         * The send row is the claim for one (campaign, address) pair, so its
+         * token names both, and the campaign names the casino.
+         */
         $winpalack = $this->site('winpalack', 'Winpalack');
         $roulettingo = $this->site('roulettingo', 'Roulettingo');
         $this->template($winpalack, ['delay_days' => 1]);
 
         $subscriber = $this->subscriber($roulettingo, 'fan@example.com', '2026-12-08 10:00:00');
-        $token = $subscriber->unsubscribeTokenFor(Unsubscribe::TYPE_PROMOTION);
+        $promotionToken = $subscriber->unsubscribeTokenFor(Unsubscribe::TYPE_PROMOTION);
 
         $this->travelTo(Carbon::parse('2026-12-10 10:00:00'));
         Mail::fake();
         $this->artisan('bonus-templates:dispatch')->assertSuccessful();
 
+        $send = BonusTemplateSend::query()->where('email', 'fan@example.com')->firstOrFail();
+
+        $this->assertNotSame('', (string) $send->unsubscribe_token);
+        $this->assertNotSame($promotionToken, (string) $send->unsubscribe_token);
+
+        Mail::assertSent(\App\BonusTemplates\Mail\BonusTemplateEmail::class, function ($mail) use ($send, $promotionToken): bool {
+            $html = $mail->render();
+
+            // Hosted on the branding domain so the link matches the brand the
+            // reader just saw, even though they signed up on roulettingo.
+            return str_contains($html, 'https://winpalack.com/unsubscribe/' . $send->unsubscribe_token)
+                && ! str_contains($html, $promotionToken);
+        });
+    }
+
+    public function test_pressing_unsubscribe_stops_that_casino_and_nothing_else(): void
+    {
+        /*
+         * THE WHOLE POINT of the per-casino opt-out, in one test.
+         *
+         * Pressing the link must stop this casino's bonus campaigns and leave
+         * every other stream — and every other casino — running.
+         */
+        $winpalack = $this->site('winpalack', 'Winpalack');
+        $casino = $this->casino('BitStarz');
+        $template = $this->template($winpalack, ['delay_days' => 1, 'casino_id' => $casino->id]);
+
+        $this->subscriber($winpalack, 'fan@example.com', '2026-12-08 10:00:00');
+
+        $this->travelTo(Carbon::parse('2026-12-10 10:00:00'));
+        Mail::fake();
+        $this->artisan('bonus-templates:dispatch')->assertSuccessful();
+
+        $send = BonusTemplateSend::query()->where('email', 'fan@example.com')->firstOrFail();
+
+        $this->postJson('/api/v1/unsubscribe/' . $send->unsubscribe_token)
+            ->assertOk()
+            ->assertJson(['ok' => true]);
+
+        // Recorded against the casino, with the campaign and the reader's own
+        // site kept for attribution.
+        $this->assertDatabaseHas('bonus_casino_unsubscribes', [
+            'casino_id'         => $template->casino_id,
+            'email'             => 'fan@example.com',
+            'bonus_template_id' => $template->id,
+            'source_site_id'    => $winpalack->id,
+        ]);
+
+        // and NOTHING global — the newsletter, promotion, verify and
+        // after-verification streams are untouched.
+        $this->assertDatabaseMissing('unsubscribes', ['email' => 'fan@example.com']);
+        $this->assertSame(0, Unsubscribe::query()->where('email', 'fan@example.com')->count());
+    }
+
+    public function test_an_opted_out_address_is_dropped_by_the_sweep_for_that_casino_only(): void
+    {
+        $winpalack = $this->site('winpalack', 'Winpalack');
+        $casino = $this->casino('BitStarz');
+        $first = $this->template($winpalack, ['delay_days' => 1, 'casino_id' => $casino->id]);
+
+        $this->subscriber($winpalack, 'fan@example.com', '2026-12-08 10:00:00');
+
+        BonusCasinoUnsubscribe::record((int) $first->casino_id, 'fan@example.com');
+
+        $this->travelTo(Carbon::parse('2026-12-10 10:00:00'));
+        Mail::fake();
+        $this->artisan('bonus-templates:dispatch')->assertSuccessful();
+
+        Mail::assertNothingSent();
+        $this->assertDatabaseMissing('bonus_template_sends', ['email' => 'fan@example.com']);
+    }
+
+    public function test_the_opt_out_is_recorded_even_when_the_campaign_was_deleted(): void
+    {
+        /*
+         * BonusTemplate soft-deletes, so the plain relation returns null for a
+         * removed campaign. Without withTrashed() the endpoint recorded
+         * nothing and still answered "ok" — an opt-out that silently did
+         * nothing. The reader still wants that brand's other campaigns
+         * stopped.
+         */
+        $winpalack = $this->site('winpalack', 'Winpalack');
+        $casino = $this->casino('BitStarz');
+        $template = $this->template($winpalack, ['delay_days' => 1, 'casino_id' => $casino->id]);
+        $this->subscriber($winpalack, 'fan@example.com', '2026-12-08 10:00:00');
+
+        $this->travelTo(Carbon::parse('2026-12-10 10:00:00'));
+        Mail::fake();
+        $this->artisan('bonus-templates:dispatch')->assertSuccessful();
+
+        $send = BonusTemplateSend::query()->where('email', 'fan@example.com')->firstOrFail();
+        $casinoId = (int) $template->casino_id;
+
+        $template->delete();
+
+        $this->postJson('/api/v1/unsubscribe/' . $send->unsubscribe_token)->assertOk();
+
+        $this->assertDatabaseHas('bonus_casino_unsubscribes', [
+            'casino_id' => $casinoId,
+            'email'     => 'fan@example.com',
+        ]);
+    }
+
+    public function test_the_one_click_header_points_at_an_endpoint_that_acts_on_post(): void
+    {
+        /*
+         * REGRESSION: this header used to carry the human confirmation PAGE.
+         *
+         * `List-Unsubscribe-Post` tells Gmail, Yahoo and Apple Mail they may
+         * POST the `List-Unsubscribe` URL directly, with no page interaction.
+         * A bare POST to the Next.js confirmation page does not run its server
+         * action, so the provider got a 200 holding the un-pressed form, told
+         * the reader they were unsubscribed, and nothing was recorded.
+         *
+         * The body link must stay the confirmation page — scanners GET every
+         * URL in a message — so the two targets are deliberately different.
+         */
+        $winpalack = $this->site('winpalack', 'Winpalack');
+        $roulettingo = $this->site('roulettingo', 'Roulettingo');
+        $this->template($winpalack, ['delay_days' => 1]);
+
+        $this->subscriber($roulettingo, 'fan@example.com', '2026-12-08 10:00:00');
+
+        $this->travelTo(Carbon::parse('2026-12-10 10:00:00'));
+        Mail::fake();
+        $this->artisan('bonus-templates:dispatch')->assertSuccessful();
+
+        $token = (string) BonusTemplateSend::query()->where('email', 'fan@example.com')->value('unsubscribe_token');
+
         Mail::assertSent(\App\BonusTemplates\Mail\BonusTemplateEmail::class, function ($mail) use ($token): bool {
-            // The recipient's OWN token — so the opt-out lands on roulettingo,
-            // the list they are actually on — hosted on the branding domain so
-            // the link matches the brand the reader just saw.
-            return str_contains($mail->render(), 'https://winpalack.com/unsubscribe/' . $token);
+            $headers = $mail->headers();
+
+            // The POST-acting pass-through, on the branding domain.
+            $expected = '<https://winpalack.com/api/unsubscribe/' . $token . '>';
+
+            return ($headers->text['List-Unsubscribe'] ?? null) === $expected
+                && ($headers->text['List-Unsubscribe-Post'] ?? null) === 'List-Unsubscribe=One-Click'
+                // and the body still carries the page that asks first
+                && str_contains($mail->render(), 'https://winpalack.com/unsubscribe/' . $token);
         });
     }
 

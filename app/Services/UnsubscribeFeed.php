@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\BonusTemplates\Models\BonusCasinoUnsubscribe;
 use App\Models\MailgunReceiver;
 use App\Models\MailgunSuppression;
 use App\Models\SendgridReceiver;
@@ -20,16 +21,28 @@ use Illuminate\Support\Facades\DB;
  *
  * ── The problem it solves ───────────────────────────────────────────────────
  *
- * An opt-out is stored by the list it belongs to, and there are five lists:
+ * An opt-out is stored by the list it belongs to, and there are six lists:
  *
  * | Store                           | Who is on it                           |
  * |---------------------------------|----------------------------------------|
  * | `unsubscribes`                  | a site's subscribers and members — one  |
  * |                                 | row per TEMPLATE they opted out through |
+ * | `bonus_casino_unsubscribes`     | the same people, but per CASINO — see   |
+ * |                                 | the note below                          |
  * | `warmup_emails`                 | seed mailboxes for mailbox warmup       |
  * | `mailgun_receivers`             | operator-entered Custom Receivers       |
  * | `sendgrid_receivers`            | the same, on the SendGrid credential    |
  * | `unione_receivers`              | the same, on the UniOne credential      |
+ *
+ * ── The one that is not "stop everything" ───────────────────────────────────
+ *
+ * Every store above answers "this address wants no more mail from this list".
+ * `bonus_casino_unsubscribes` does not: it says "no more offers from THIS
+ * casino", stops that brand's bonus campaigns across every site, and leaves
+ * the newsletter, promotion, verify and after-verification streams running.
+ * It is reported here because an operator asking "did this person opt out?"
+ * needs to see it — but clearing one resumes only that casino's campaigns, and
+ * an address can hold several.
  *
  * The admin's Unsubscribes screen read the FIRST of those and called itself
  * "Unsubscribes". Everything on a global list was therefore invisible there —
@@ -70,6 +83,16 @@ final class UnsubscribeFeed
     /** The per-template opt-outs of a site's own subscribers and members. */
     public const string SOURCE_SUBSCRIBER = 'subscriber';
 
+    /**
+     * The bonus stream's PER-CASINO opt-outs.
+     *
+     * The one source here that is not "this person wants no more mail". A row
+     * says "no more offers from this casino", stops that brand's bonus
+     * campaigns across every site, and leaves every other stream running — so
+     * it is gated by its own store and appears here only to be read.
+     */
+    public const string SOURCE_BONUS_CASINO = 'bonus_casino';
+
     public const string SOURCE_WARMUP = 'warmup';
     public const string SOURCE_MAILGUN = 'mailgun_receiver';
     public const string SOURCE_SENDGRID = 'sendgrid_receiver';
@@ -92,6 +115,7 @@ final class UnsubscribeFeed
      */
     public const array TYPES = [
         ...Unsubscribe::TYPES,
+        self::SOURCE_BONUS_CASINO,
         self::SOURCE_WARMUP,
         self::SOURCE_MAILGUN,
         self::SOURCE_SENDGRID,
@@ -168,7 +192,10 @@ final class UnsubscribeFeed
     public function clear(string $source, int $id): bool
     {
         return match ($source) {
-            self::SOURCE_SUBSCRIBER => Unsubscribe::query()->whereKey($id)->delete() > 0,
+            self::SOURCE_SUBSCRIBER   => Unsubscribe::query()->whereKey($id)->delete() > 0,
+            // Deleting the row IS the reinstatement: the gate is the row's
+            // existence, so this casino's campaigns resume for the address.
+            self::SOURCE_BONUS_CASINO => BonusCasinoUnsubscribe::query()->whereKey($id)->delete() > 0,
             self::SOURCE_WARMUP     => WarmupEmail::query()->whereKey($id)->update(['unsubscribed_at' => null]) > 0,
             self::SOURCE_MAILGUN    => $this->reinstateReceiver(MailgunReceiver::query()->find($id)),
             self::SOURCE_SENDGRID   => $this->reinstateReceiver(SendgridReceiver::query()->find($id)),
@@ -194,7 +221,8 @@ final class UnsubscribeFeed
             }
 
             $cleared += match ($source) {
-                self::SOURCE_SUBSCRIBER => Unsubscribe::query()->whereIn('id', $ids)->delete(),
+                self::SOURCE_SUBSCRIBER   => Unsubscribe::query()->whereIn('id', $ids)->delete(),
+                self::SOURCE_BONUS_CASINO => BonusCasinoUnsubscribe::query()->whereIn('id', $ids)->delete(),
                 self::SOURCE_WARMUP     => WarmupEmail::query()->whereIn('id', $ids)->update(['unsubscribed_at' => null]),
                 self::SOURCE_MAILGUN    => $this->reinstateReceivers(MailgunReceiver::query()->whereIn('id', $ids)->get()),
                 self::SOURCE_SENDGRID   => $this->reinstateReceivers(SendgridReceiver::query()->whereIn('id', $ids)->get()),
@@ -269,6 +297,27 @@ final class UnsubscribeFeed
                 'unsubscribes',
                 'type',
                 'site_id',
+                $search,
+                $forCounting,
+            );
+        }
+
+        if ($this->wants(self::SOURCE_BONUS_CASINO, $type)) {
+            /*
+             * Attributed to the site the reader was actually on
+             * (`source_site_id`), not to the brand on the message. The opt-out
+             * itself is network-wide for that casino — the site is reported so
+             * the admin's site filter has an honest answer, and a row whose
+             * source site was deleted simply drops out of a filtered view
+             * rather than claiming a site it no longer has.
+             */
+            $branches[] = $this->shape(
+                DB::table('bonus_casino_unsubscribes')
+                    ->when($site !== null, fn (Builder $q) => $q->where('source_site_id', $site)),
+                self::SOURCE_BONUS_CASINO,
+                'bonus_casino_unsubscribes',
+                null,
+                'bonus_casino_unsubscribes.source_site_id',
                 $search,
                 $forCounting,
             );

@@ -59,6 +59,15 @@ class BonusTemplateSend extends Model
         'sent_at',
     ];
 
+    /**
+     * The opt-out credential is a secret — never in any response or export.
+     *
+     * {@see \App\BonusTemplates\Http\Resources\BonusTemplateSendResource}
+     * builds an explicit field list and so cannot leak it today; this is the
+     * guard for the next thing that serialises a send row without one.
+     */
+    protected $hidden = ['unsubscribe_token'];
+
     protected function casts(): array
     {
         return [
@@ -86,6 +95,65 @@ class BonusTemplateSend extends Model
         return mb_strtolower(trim($email));
     }
 
+    /**
+     * Mint the opt-out credential on the way in.
+     *
+     * On `creating` rather than inside {@see claim()} so that EVERY path
+     * produces one — the claim, a factory, a seeder, tinker. A send row with no
+     * token can be mailed but never unsubscribed from, which is the one state
+     * that must not exist.
+     *
+     * Not in `$fillable`: this is minted, never supplied by a caller, and an
+     * attacker-chosen opt-out token would let one person silence another.
+     */
+    protected static function booted(): void
+    {
+        static::creating(function (self $row): void {
+            if ((string) $row->unsubscribe_token === '') {
+                $row->unsubscribe_token = self::newToken();
+            }
+        });
+    }
+
+    /** 64 hex chars — the width every unsubscribe token on this platform uses. */
+    public static function newToken(): string
+    {
+        return bin2hex(random_bytes(32));
+    }
+
+    /**
+     * The token, minting and persisting one if this row somehow has none.
+     *
+     * The safety net for rows written before the token column existed: without
+     * it, a retry against such a row would build a message whose unsubscribe
+     * link ends in nothing. Costs a write only for a row that is about to be
+     * mailed and has no token.
+     */
+    public function ensureUnsubscribeToken(): string
+    {
+        if ((string) $this->unsubscribe_token === '') {
+            $this->forceFill(['unsubscribe_token' => self::newToken()])->save();
+        }
+
+        return (string) $this->unsubscribe_token;
+    }
+
+    /**
+     * Resolve the send a bonus opt-out token belongs to, or null.
+     *
+     * The row names both the address and the campaign, and the campaign names
+     * the casino — which is the whole reason the bonus stream needed a token of
+     * its own. See {@see \App\BonusTemplates\Models\BonusCasinoUnsubscribe}.
+     */
+    public static function findByUnsubscribeToken(string $token): ?self
+    {
+        if ($token === '') {
+            return null;
+        }
+
+        return static::query()->where('unsubscribe_token', $token)->first();
+    }
+
     public function template(): BelongsTo
     {
         return $this->belongsTo(BonusTemplate::class, 'bonus_template_id');
@@ -99,6 +167,27 @@ class BonusTemplateSend extends Model
     public function sourceSite(): BelongsTo
     {
         return $this->belongsTo(Site::class, 'source_site_id');
+    }
+
+    /**
+     * The casino this send advertised, even if the campaign has since been
+     * deleted.
+     *
+     * `withTrashed()`, and that is the point: {@see BonusTemplate} soft-deletes,
+     * so the plain relation returns null for a removed campaign. A reader
+     * pressing unsubscribe in a message sent before the campaign was deleted
+     * would then have hit an endpoint that recorded nothing and still answered
+     * "ok" — an opt-out that silently did nothing, which is the one outcome
+     * this whole path exists to prevent. They still want that brand's OTHER
+     * campaigns stopped.
+     */
+    public function casinoId(): ?int
+    {
+        $casinoId = BonusTemplate::withTrashed()
+            ->whereKey($this->bonus_template_id)
+            ->value('casino_id');
+
+        return $casinoId === null ? null : (int) $casinoId;
     }
 
     /** @param  Builder<self>  $query */

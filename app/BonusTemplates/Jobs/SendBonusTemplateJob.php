@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\BonusTemplates\Jobs;
 
+use App\BonusTemplates\Models\BonusCasinoUnsubscribe;
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Models\BonusTemplateSend;
 use App\BonusTemplates\Services\BonusTemplateEmailService;
@@ -99,6 +100,19 @@ class SendBonusTemplateJob implements ShouldQueue
             return;
         }
 
+        /*
+         * ── 1b. This casino's own opt-out. ──────────────────────────────────
+         *
+         * Pressing unsubscribe in a bonus email stops THIS casino's campaigns
+         * and leaves every other stream alone, so it is recorded in its own
+         * store and checked separately from the global gate above. Re-checked
+         * here for the same reason that one is: the sweep that queued this job
+         * cannot know about an opt-out that landed since.
+         */
+        if ($template->casino_id !== null && BonusCasinoUnsubscribe::has((int) $template->casino_id, $email)) {
+            return;
+        }
+
         $recipient = $this->recipient();
 
         if ($recipient === null) {
@@ -185,19 +199,22 @@ class SendBonusTemplateJob implements ShouldQueue
 
         try {
             /*
-             * THE RECIPIENT'S EXISTING TOKEN, and the existing endpoint.
+             * THIS SEND'S OWN TOKEN, because the opt-out is PER CASINO.
              *
-             * A stream of this module's own would need a token column on
-             * `newsletters` and on `forum_users`, both existing tables. So the
-             * opt-out is attributed to the subscriber's promotion stream (or
-             * the member's, which is the only one they have) and is recorded
-             * against the site they actually signed up to — which is what the
-             * brief asks for, and what makes the link work unchanged on all
-             * 31 sites today.
+             * The recipient's promotion token used to be used here. It
+             * resolves to a person and nothing else, which was enough while a
+             * bonus opt-out was global — "no more mail for this person" needs
+             * no further context. It is not enough now: the endpoint has to
+             * know which casino the reader was looking at, and only this row
+             * knows that, because it is the claim for exactly one (campaign,
+             * address) pair.
+             *
+             * Switching the token also stops a bonus unsubscribe from being
+             * mistaken for a promotion one: the old token WAS the promotion
+             * stream's, so pressing unsubscribe in a bonus email silenced the
+             * newsletter too. See BonusCasinoUnsubscribe.
              */
-            $token = $recipient instanceof Newsletter
-                ? $recipient->unsubscribeTokenFor(Unsubscribe::TYPE_PROMOTION)
-                : $recipient->unsubscribeTokenFor();
+            $token = $send->ensureUnsubscribeToken();
 
             // Hosted on the BRANDING site, so the link's domain matches the
             // From domain and the brand the reader just saw. The token still
@@ -205,7 +222,36 @@ class SendBonusTemplateJob implements ShouldQueue
             // source site either way.
             $url = BonusTemplateEmailService::unsubscribeUrl($template->site, $token);
 
-            $mailable = $emails->mailFor($template, $email, $url, $url);
+            /*
+             * THE ONE-CLICK TARGET IS A DIFFERENT URL FROM THE BODY LINK, and
+             * that is not a tidy-up — passing $url for both was a silent
+             * opt-out failure.
+             *
+             * `$url` is the human confirmation PAGE: it renders a form and
+             * records nothing until somebody presses the button. That is
+             * correct for the body link — mail scanners fetch every URL in a
+             * message, and an acting GET would unsubscribe people who never
+             * clicked.
+             *
+             * But it is the wrong thing to advertise in `List-Unsubscribe`
+             * alongside `List-Unsubscribe-Post`. RFC 8058 says a provider may
+             * POST that URL directly, with no page interaction; Gmail, Yahoo
+             * and Apple Mail do exactly that for their native "Unsubscribe"
+             * button. A bare POST to a Next.js page does not run its server
+             * action, so the page answered 200 with the un-pressed form, the
+             * provider reported success to the reader, and NO `unsubscribes`
+             * row was ever written — the one opt-out state that must not
+             * exist, and the reader kept receiving this campaign.
+             *
+             * `siteOneClickUrl()` is the POST-acting pass-through
+             * (`/api/unsubscribe/{token}`), still on the BRANDING domain so
+             * the header matches the From domain the reader just saw. This is
+             * the same split every other stream already makes — see
+             * SendPromotionBatchJob and VerifyEmailService.
+             */
+            $oneClick = Unsubscribe::siteOneClickUrl($template->site, $token);
+
+            $mailable = $emails->mailFor($template, $email, $url, $oneClick);
 
             /*
              * NO usingFromAddress(), deliberately — the same decision the

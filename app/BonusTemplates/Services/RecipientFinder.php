@@ -45,6 +45,12 @@ use Illuminate\Support\Facades\DB;
  * brands they are on, which is not a distinction they would recognise. The
  * send job re-checks before delivering.
  *
+ * TWO stores are consulted, not one. `unsubscribes` is the global gate and
+ * stops everything, as it always did. `bonus_casino_unsubscribes` is this
+ * stream's own and stops ONE casino's campaigns — it is what a bonus email's
+ * unsubscribe link writes, and it is deliberately narrow: a reader saying "no
+ * more offers from this brand" has not asked to leave the newsletter.
+ *
  * ── Soft deletes ────────────────────────────────────────────────────────────
  *
  * Both source tables use SoftDeletes and this builds on `DB::table()`, which
@@ -227,6 +233,27 @@ final class RecipientFinder
             $sub->from('unsubscribes')
                 ->whereRaw('LOWER(TRIM(unsubscribes.email)) = LOWER(TRIM(' . $emailColumn . '))');
         });
+
+        /*
+         * Opted out of THIS CASINO's bonus campaigns.
+         *
+         * Separate from the global exclusion above, and narrower: this one is
+         * what a bonus email's own unsubscribe link writes. It stops this
+         * casino across every site in the network — the stream crosses sites
+         * by design, and "no more 21bit offers" does not mean "no more 21bit
+         * offers via winpalack" — while leaving the newsletter, promotion and
+         * after-verification streams untouched.
+         *
+         * A campaign with no casino attached cannot be opted out of this way,
+         * so the clause is omitted rather than matching every row.
+         */
+        if ($template->casino_id !== null) {
+            $query->whereNotExists(function (Builder $sub) use ($emailColumn, $template): void {
+                $sub->from('bonus_casino_unsubscribes')
+                    ->where('bonus_casino_unsubscribes.casino_id', $template->casino_id)
+                    ->whereRaw('bonus_casino_unsubscribes.email = LOWER(TRIM(' . $emailColumn . '))');
+            });
+        }
 
         // Already claimed for this template, by either audience.
         $query->whereNotExists(function (Builder $sub) use ($emailColumn, $template): void {

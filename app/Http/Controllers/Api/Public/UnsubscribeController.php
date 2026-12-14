@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Public;
 
+use App\BonusTemplates\Models\BonusCasinoUnsubscribe;
+use App\BonusTemplates\Models\BonusTemplateSend;
 use App\Http\Controllers\Controller;
 use App\Models\ForumUser;
 use App\Models\Newsletter;
@@ -32,6 +34,39 @@ class UnsubscribeController extends Controller
         // the token is recorded as the opt-out type — the send-gate itself is
         // global (Unsubscribe::hasAny), so this is purely for attribution.
         if (strlen($token) === 64) {
+            /*
+             * THIRD HOLDER OF TOKENS, and the only NARROW one: a bonus send.
+             *
+             * Tried first because it is the most specific. A bonus campaign
+             * advertises one casino, and its opt-out means "no more offers
+             * from that brand" — not "no more mail", which is what every other
+             * token here means. The send row is what knows which casino,
+             * because it is the claim for one (campaign, address) pair.
+             *
+             * So this records into `bonus_casino_unsubscribes` and writes
+             * NOTHING to `unsubscribes`: the newsletter, promotion, verify and
+             * after-verification streams keep running for this address, which
+             * is the documented intent of the per-casino opt-out. The three
+             * branches are mutually exclusive — tokens are globally unique and
+             * each is minted in exactly one place.
+             */
+            $send = BonusTemplateSend::findByUnsubscribeToken($token);
+
+            if ($send !== null) {
+                $casinoId = $send->casinoId();
+
+                if ($casinoId !== null) {
+                    BonusCasinoUnsubscribe::record(
+                        (int) $casinoId,
+                        (string) $send->email,
+                        (int) $send->bonus_template_id,
+                        $send->source_site_id === null ? null : (int) $send->source_site_id,
+                    );
+                }
+
+                return response()->json(['ok' => true]);
+            }
+
             $newsletter = Newsletter::findByUnsubscribeToken($token);
 
             if ($newsletter !== null) {

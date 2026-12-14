@@ -205,6 +205,7 @@ class UnsubscribeController extends Controller
 
         $known = [
             UnsubscribeFeed::SOURCE_SUBSCRIBER,
+            UnsubscribeFeed::SOURCE_BONUS_CASINO,
             UnsubscribeFeed::SOURCE_WARMUP,
             UnsubscribeFeed::SOURCE_MAILGUN,
             UnsubscribeFeed::SOURCE_SENDGRID,
