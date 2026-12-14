@@ -643,6 +643,61 @@ class BonusTemplateDispatchTest extends TestCase
         });
     }
 
+    public function test_the_context_endpoint_names_the_casino_without_recording_anything(): void
+    {
+        /*
+         * The confirmation page is served by the SITE, which cannot tell from
+         * a token what pressing the button would do. Since this stream's
+         * opt-out became per-casino, "stop receiving these emails" is not true
+         * of every token — so the page asks, and this is what it asks.
+         *
+         * READ-ONLY: a GET that recorded an opt-out would be unsubscribed by
+         * every mail scanner that follows links.
+         */
+        $winpalack = $this->site('winpalack', 'Winpalack');
+        $casino = $this->casino('BitStarz');
+        $this->template($winpalack, ['delay_days' => 1, 'casino_id' => $casino->id]);
+        $this->subscriber($winpalack, 'fan@example.com', '2026-12-08 10:00:00');
+
+        $this->travelTo(Carbon::parse('2026-12-10 10:00:00'));
+        Mail::fake();
+        $this->artisan('bonus-templates:dispatch')->assertSuccessful();
+
+        $send = BonusTemplateSend::query()->where('email', 'fan@example.com')->firstOrFail();
+
+        $this->getJson('/api/v1/unsubscribe/' . $send->unsubscribe_token . '/context')
+            ->assertOk()
+            ->assertExactJson(['scope' => 'casino', 'casino' => 'BitStarz']);
+
+        $this->assertDatabaseCount('bonus_casino_unsubscribes', 0);
+        $this->assertDatabaseCount('unsubscribes', 0);
+    }
+
+    public function test_the_context_endpoint_reveals_nothing_about_other_tokens(): void
+    {
+        /*
+         * A subscriber's own token, an unknown one and a malformed one all get
+         * the SAME generic answer — the page then renders its existing copy,
+         * and the endpoint never confirms whether a token exists.
+         */
+        $winpalack = $this->site('winpalack', 'Winpalack');
+        $subscriber = $this->subscriber($winpalack, 'fan@example.com', '2026-12-08 10:00:00');
+
+        $generic = ['scope' => 'all', 'casino' => null];
+
+        $this->getJson('/api/v1/unsubscribe/' . $subscriber->unsubscribeTokenFor(Unsubscribe::TYPE_PROMOTION) . '/context')
+            ->assertOk()
+            ->assertExactJson($generic);
+
+        $this->getJson('/api/v1/unsubscribe/' . str_repeat('0', 64) . '/context')
+            ->assertOk()
+            ->assertExactJson($generic);
+
+        $this->getJson('/api/v1/unsubscribe/abc/context')
+            ->assertOk()
+            ->assertExactJson($generic);
+    }
+
     // ── Inspecting a campaign before switching it on ────────────────────────
 
     public function test_a_dry_run_of_one_named_campaign_may_be_paused(): void

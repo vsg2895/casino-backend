@@ -753,6 +753,14 @@ Route::prefix('v1')->group(function () {
     Route::post('unsubscribe/{token}', [PublicUnsubscribeController::class, 'oneClick'])
         ->middleware('throttle:60,1');
 
+    // What that token would actually do, for the site's confirmation page.
+    // READ-ONLY, which is why a GET is allowed where the acting route is not:
+    // a prefetching scanner changes nothing. Needed because the bonus stream's
+    // opt-out is per-casino, so "stop receiving these emails" is not true of
+    // every token. Answers the same generic shape for an unknown token.
+    Route::get('unsubscribe/{token}/context', [PublicUnsubscribeController::class, 'context'])
+        ->middleware('throttle:60,1');
+
     // ── Mailgun receiver unsubscribe (keyless, token is the credential) ──────
     // POST acts immediately: it is the List-Unsubscribe-Post target.
     // GET only RENDERS a confirm page — mail clients and scanners prefetch GET

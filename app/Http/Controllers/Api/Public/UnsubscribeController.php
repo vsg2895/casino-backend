@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api\Public;
 use App\BonusTemplates\Models\BonusCasinoUnsubscribe;
 use App\BonusTemplates\Models\BonusTemplateSend;
 use App\Http\Controllers\Controller;
+use App\Models\Casino;
 use App\Models\ForumUser;
 use App\Models\Newsletter;
 use App\Models\Unsubscribe;
@@ -27,6 +28,53 @@ use Illuminate\Http\JsonResponse;
  */
 class UnsubscribeController extends Controller
 {
+    /**
+     * What pressing unsubscribe with this token would actually do.
+     *
+     * READ-ONLY. The confirmation page is served by the SITE, which has no way
+     * of knowing what the token is for — and since the bonus stream's opt-out
+     * became per-casino, "stop receiving these emails" is no longer true for
+     * every token. A page that overstates what the button does is how a reader
+     * presses it, keeps hearing from us, and reports the next message as spam
+     * instead of pressing it again.
+     *
+     * GET is safe here precisely because it records nothing; the acting route
+     * is still POST-only. An unknown or malformed token gets the SAME generic
+     * answer as a global one, so this never reveals whether a token exists —
+     * the contract {@see oneClick()} already keeps.
+     *
+     * Nothing identifying is returned: the casino name was printed in the
+     * message the holder of this token was sent.
+     */
+    public function context(string $token): JsonResponse
+    {
+        $generic = ['scope' => 'all', 'casino' => null];
+
+        if (strlen($token) !== 64) {
+            return response()->json($generic);
+        }
+
+        $send = BonusTemplateSend::findByUnsubscribeToken($token);
+
+        if ($send === null) {
+            return response()->json($generic);
+        }
+
+        $casinoId = $send->casinoId();
+
+        if ($casinoId === null) {
+            return response()->json($generic);
+        }
+
+        // withTrashed, for the same reason the opt-out itself resolves that
+        // way: a campaign deleted after the message went out still had a brand.
+        $name = trim((string) Casino::withTrashed()->whereKey($casinoId)->value('name'));
+
+        return response()->json($name === ''
+            ? $generic
+            : ['scope' => 'casino', 'casino' => $name]);
+    }
+
     public function oneClick(string $token): JsonResponse
     {
         // Tokens are 64-char and globally unique, so a single lookup resolves the
