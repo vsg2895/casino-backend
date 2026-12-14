@@ -372,6 +372,28 @@ class ForumModerationController extends Controller
                 'ban_reason' => $m->ban_reason,
                 'last_seen_at' => $m->last_seen_at?->toISOString(),
                 'created_at' => $m->created_at?->toISOString(),
+                /*
+                 * WHERE they registered from.
+                 *
+                 * `registration_ip` is varbinary(16) and has been on the table
+                 * since it was created, with its migration saying it would
+                 * never be exposed; it is exposed here now, at the site
+                 * owner's direction, and read back through
+                 * ForumUser::registrationIpText().
+                 *
+                 * `registration_ip_source` travels with it because it is what
+                 * makes the country readable: `site_reported` is the member,
+                 * anything else is a hop of ours and the country beside it is
+                 * a datacentre, not a person. NULL on every row written before
+                 * the capture was fixed — the screen shows the address without
+                 * claiming whose it is.
+                 */
+                'registration_ip' => $m->registrationIpText(),
+                'registration_ip_source' => $m->registration_ip_source,
+                'registration_country_code' => $m->registration_country_code,
+                'registration_country' => $m->registration_country,
+                'registration_region' => $m->registration_region,
+                'registration_city' => $m->registration_city,
                 'site' => $m->site === null ? null : ['id' => (int) $m->site->id, 'name' => $m->site->name],
             ])->all(),
             'meta' => [
@@ -447,6 +469,14 @@ class ForumModerationController extends Controller
             $m->banned_until?->utc()->format('Y-m-d H:i') ?? '',
             $m->ban_reason ?? '',
             $m->site?->name ?? '',
+            // Where from. The source column rides along for the same reason it
+            // does on screen: without it a reader cannot tell a member's own
+            // country from one of our hops, and a spreadsheet gets forwarded
+            // to people who never saw the screen's explanation.
+            $m->registrationIpText() ?? '',
+            $m->registration_ip_source ?? '',
+            $m->registration_country ?? $m->registration_country_code ?? '',
+            $m->registration_city ?? '',
         ]);
 
         $filename = 'forum-users-' . now()->format('Y-m-d') . '.' . $format;
@@ -455,6 +485,7 @@ class ForumModerationController extends Controller
             'Confirmed at (UTC)', 'Registered at (UTC)', 'Last seen at (UTC)',
             'Posts accepted', 'Posts written',
             'Banned until (UTC)', 'Ban reason', 'Site',
+            'Registration IP', 'IP source', 'Country', 'City',
         ];
 
         return $format === self::EXPORT_XLSX

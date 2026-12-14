@@ -52,6 +52,7 @@ final class VisitorIpResolver
     /** Headers captured verbatim for the audit trail, interpreted or not. */
     private const array AUDIT_HEADERS = [
         'X-Visitor-IP',
+        'X-Visitor-Country',
         'CF-Connecting-IP',
         'CF-IPCountry',
         'True-Client-IP',
@@ -65,6 +66,7 @@ final class VisitorIpResolver
     /**
      * @return array{
      *     primary: string|null,
+     *     primary_type: string|null,
      *     trusted: bool,
      *     country_hint: string|null,
      *     headers_raw: array<string, string|null>,
@@ -139,15 +141,84 @@ final class VisitorIpResolver
         $primary = $this->choosePrimary($candidates, is_string($remoteAddr) ? $remoteAddr : null);
 
         return [
-            'primary'      => $primary,
+            'primary'      => $primary['ip'],
+            /*
+             * WHICH CLAIM WON, and it is not a detail.
+             *
+             * The visit table records every claim as its own row and can be
+             * read for provenance afterwards. The signup tables store ONE
+             * address per person, so without this they store a country with no
+             * way to say whether it is the subscriber's or the datacentre's —
+             * `site_reported` is the visitor, `remote_addr` is one of our own
+             * hops, and the two are indistinguishable once written.
+             */
+            'primary_type' => $primary['type'],
             'trusted'      => $trusted,
             // Cloudflare's own country verdict. Free, already present, and the
             // only geography available before the lookup job runs — so the
             // admin is never completely blank while a queue is backed up.
-            'country_hint' => $trusted ? $this->normaliseCountry($request->header('CF-IPCountry')) : null,
+            // Which header it is read from matters; see countryHint().
+            'country_hint' => $trusted ? $this->countryHint($request) : null,
             'headers_raw'  => $headersRaw,
             'rows'         => array_values($rows),
         ];
+    }
+
+    /**
+     * The three facts a SIGNUP needs, and nothing else.
+     *
+     * A visit stores every claim; a subscriber or a member stores one address,
+     * where it came from, and a country. This is {@see resolve()} with the
+     * audit trail dropped, so the two signup paths read one line rather than
+     * reaching into a six-key array and picking three.
+     *
+     * @return array{ip: string|null, source: string|null, country_hint: string|null}
+     */
+    public function resolveOrigin(Request $request): array
+    {
+        $resolved = $this->resolve($request);
+
+        return [
+            'ip'           => $resolved['primary'],
+            'source'       => $resolved['primary_type'],
+            'country_hint' => $resolved['country_hint'],
+        ];
+    }
+
+    /**
+     * The address a RATE LIMITER must count against.
+     *
+     * ── The bug this exists to fix ─────────────────────────────────────────
+     *
+     * `$request->ip()` is the wrong key for every endpoint a site's Next.js
+     * server calls on a visitor's behalf — subscribe, register, sign in, post
+     * a reply. Those calls are made by that one server, through Cloudflare, so
+     * Symfony resolves the same address for every visitor on the site (the
+     * Cloudflare edge, the forwarded hop being a private range). Laravel's
+     * `throttle:` middleware keys on exactly that, so each limit was not "per
+     * visitor" but "per SITE": `forum-register` admitted two registrations a
+     * minute and TEN A DAY across the whole domain, and the seventh person to
+     * sign in within a minute was refused because six strangers had.
+     *
+     * The limits themselves are unchanged. Only the key is, from "whoever
+     * connected to us" to "whose action this is" — which is what every one of
+     * those limiters' comments already said it meant.
+     *
+     * ── Why this is not a way around a limit ───────────────────────────────
+     *
+     * The claim is believed under exactly the same rule as everywhere else: a
+     * vendor header counts only when the connection came from a proxy we run
+     * (see the class docblock). A caller reaching the origin directly is keyed
+     * on their own unforgeable peer address, so nobody can mint keys by
+     * rotating a header. Only our own sites can state one, about the visitor
+     * they are serving — which is the whole point.
+     */
+    public function throttleKey(Request $request): string
+    {
+        // resolveOrigin() falls back to REMOTE_ADDR, so this is effectively
+        // never null; 'unknown' covers a request with no peer at all (a
+        // console-dispatched one), where one shared bucket is correct anyway.
+        return $this->resolveOrigin($request)['ip'] ?? 'unknown';
     }
 
     /**
@@ -160,16 +231,20 @@ final class VisitorIpResolver
      * nothing and letting the row look like a lookup failure.
      *
      * @param array<string, string> $candidates
+     * @return array{ip: string|null, type: string|null}
      */
-    private function choosePrimary(array $candidates, ?string $remoteAddr): ?string
+    private function choosePrimary(array $candidates, ?string $remoteAddr): array
     {
         foreach ([SpecialOfferVisitIp::SITE_REPORTED, 'cf_connecting_ip', 'true_client_ip', 'x_real_ip', 'x_forwarded_for', 'x_client_ip', 'forwarded'] as $type) {
             if (isset($candidates[$type])) {
-                return $candidates[$type];
+                return ['ip' => $candidates[$type], 'type' => $type];
             }
         }
 
-        return $remoteAddr;
+        // `remote_addr` names the fallback as a fallback. A caller storing one
+        // address can then tell "nothing said where this came from, so this is
+        // the peer we happened to be talking to" from a real client claim.
+        return ['ip' => $remoteAddr, 'type' => $remoteAddr === null ? null : 'remote_addr'];
     }
 
     /** A value worth preferring: a real, routable, public address. */
@@ -244,6 +319,37 @@ final class VisitorIpResolver
         }
 
         return $out;
+    }
+
+    /**
+     * The free country verdict, from the right header.
+     *
+     * `CF-IPCountry` CANNOT be forwarded, for exactly the reason
+     * `CF-Connecting-IP` cannot: this API is reached at its public hostname,
+     * which is behind Cloudflare, so a request from a site's Next.js server
+     * enters Cloudflare a second time and every CF-* header is re-stated for
+     * whoever made that call. A site that forwards the visitor's country under
+     * that name has it replaced with the hosting provider's country before
+     * Laravel ever sees it — silently, and indistinguishably from a correct
+     * answer.
+     *
+     * So a site states it as `X-Visitor-Country`, a name no proxy in the path
+     * claims, and that wins whenever it is present. `CF-IPCountry` remains the
+     * fallback for a request that reaches the origin directly, where it is
+     * Cloudflare's verdict about the actual client.
+     *
+     * Present-but-unusable does NOT fall through to CF-IPCountry. If the site
+     * said "XX" it is telling us Cloudflare could not place the visitor, and
+     * the CF header at this hop would answer about our own datacentre — a
+     * confident wrong country is worse than none.
+     */
+    private function countryHint(Request $request): ?string
+    {
+        $stated = $request->header('X-Visitor-Country');
+
+        return $stated !== null
+            ? $this->normaliseCountry($stated)
+            : $this->normaliseCountry($request->header('CF-IPCountry'));
     }
 
     private function normaliseCountry(?string $code): ?string

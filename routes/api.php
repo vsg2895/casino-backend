@@ -943,19 +943,30 @@ Route::prefix('v1')->group(function () {
         Route::post('forum/members/register', [ForumAuthController::class, 'register'])
             ->middleware('throttle:forum-register');
         Route::post('forum/members/login', [ForumAuthController::class, 'login'])
-            // Same shape as the admin login limiter: tight, IP-keyed, and the
-            // endpoint returns one generic message either way so it cannot be
-            // used to enumerate addresses.
-            ->middleware('throttle:6,1');
+            /*
+             * Same shape as the admin login limiter: tight, IP-keyed, and the
+             * endpoint returns one generic message either way so it cannot be
+             * used to enumerate addresses.
+             *
+             * A NAMED limiter, not the inline `throttle:6,1` it replaces. An
+             * inline throttle keys on `$request->ip()`, and this endpoint is
+             * called by the site's own Next.js server through Cloudflare — so
+             * that address is the same for every visitor on the site, and the
+             * limit was six sign-ins a minute for the WHOLE DOMAIN. See
+             * AppServiceProvider and VisitorIpResolver::throttleKey().
+             */
+            ->middleware('throttle:forum-login');
         /*
          * Google sign-in. Same prefix and the same site scoping as the password
          * endpoints: an account is valid on one domain, and so is this token.
          * Throttled a little looser than password login because there is no
          * secret here to guess — the ID token either verifies against Google or
-         * it does not.
+         * it does not. Named rather than inline for the same reason as the
+         * login limiter above: an inline throttle would key every visitor on
+         * the site under one shared address.
          */
         Route::post('forum/members/google', [ForumAuthController::class, 'google'])
-            ->middleware('throttle:12,1');
+            ->middleware('throttle:forum-google');
         Route::post('forum/members/forgot-password', [ForumAuthController::class, 'forgotPassword'])
             ->middleware('throttle:6,1');
         Route::post('forum/members/reset-password', [ForumAuthController::class, 'resetPassword'])

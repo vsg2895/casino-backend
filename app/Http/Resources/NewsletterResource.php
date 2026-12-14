@@ -23,6 +23,23 @@ class NewsletterResource extends JsonResource
             // and for rows that predate the column. The post-verification
             // promotion delay is measured from this.
             'verified_at' => $this->verified_at,
+            /*
+             * WHERE they signed up from.
+             *
+             * `ip_source` travels WITH the address because it is what makes the
+             * country readable: `site_reported` means the site named the
+             * visitor's own address, anything else — `remote_addr` above all —
+             * means the value is a hop of ours and the country beside it is a
+             * datacentre. The admin table says which, rather than printing a
+             * flag it cannot stand behind. NULL on every row that predates the
+             * columns, and null is honest there: nothing was recorded.
+             */
+            'ip_address'   => $this->ip_address,
+            'ip_source'    => $this->ip_source,
+            'country_code' => $this->country_code,
+            'country'      => $this->country,
+            'region'       => $this->region,
+            'city'         => $this->city,
             'created_at' => $this->created_at,
             'deleted_at' => $this->deleted_at,
         ];

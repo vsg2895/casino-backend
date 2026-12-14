@@ -87,10 +87,54 @@ class NewsletterExportTest extends TestCase
 
         $this->assertNotNull($row);
 
-        // Three columns, and the last one empty.
+        // Email, created, verified, then the four origin columns — and every
+        // one of the four is empty too, which is the honest answer for a
+        // subscriber nothing was observed about. A dash or an "unknown" in any
+        // of them would be a word in a column a spreadsheet filters on.
         $cells = str_getcsv($row);
-        $this->assertCount(3, $cells);
-        $this->assertSame('', $cells[2]);
+        $this->assertCount(7, $cells);
+        $this->assertSame(['', '', '', '', ''], array_slice($cells, 2));
+    }
+
+    /**
+     * WHERE a subscriber signed up from, and the provenance beside it.
+     *
+     * The source column is exported with the address on purpose: without it a
+     * reader cannot tell a subscriber's own country from one of our own hops,
+     * and a file gets forwarded to people who never saw the screen's
+     * explanation of the difference.
+     */
+    public function test_the_export_carries_the_signup_origin(): void
+    {
+        $site = Site::factory()->create();
+
+        $subscriber = Newsletter::create(['site_id' => $site->id, 'email' => 'located@example.com']);
+        $subscriber->recordSignupOrigin('203.0.113.42', 'site_reported', 'DE');
+        $subscriber->applySignupGeo([
+            'country_code' => 'DE',
+            'country'      => 'Germany',
+            'region'       => 'Berlin',
+            'city'         => 'Berlin',
+        ]);
+
+        $csv = $this->csv();
+        $header = $this->lines($csv)[0] ?? '';
+
+        $this->assertStringContainsString('IP address', $header);
+        $this->assertStringContainsString('IP source', $header);
+        $this->assertStringContainsString('Country', $header);
+
+        $row = collect($this->lines($csv))->first(fn ($l) => str_contains($l, 'located@example.com'));
+
+        $this->assertNotNull($row);
+
+        $cells = str_getcsv($row);
+
+        $this->assertSame('203.0.113.42', $cells[3]);
+        $this->assertSame('site_reported', $cells[4]);
+        // The NAME, not the code, once the lookup has supplied one.
+        $this->assertSame('Germany', $cells[5]);
+        $this->assertSame('Berlin', $cells[6]);
     }
 
     public function test_the_site_filter_still_applies(): void

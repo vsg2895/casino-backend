@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Forum;
 
 use App\Http\Controllers\Api\Public\ForumAuthController;
+use App\Jobs\ResolveSignupGeo;
 use App\Jobs\SendForumAccountEmail;
 use App\Mail\ForumAccountEmail;
 use App\Models\ForumUser;
@@ -39,16 +40,20 @@ class ForumAccountService
      * Create an unconfirmed account and queue its confirmation email.
      *
      * @param  array{display_name: string, email: string, password: string}  $fields
+     * @param  array{ip: string|null, source: string|null, country_hint: string|null}  $origin
+     *         Where the registration came from, resolved in the request by
+     *         {@see \App\Services\VisitorIpResolver}. It USED to be the
+     *         packed `$request->ip()`, which behind Cloudflare is one of our
+     *         own hops and recorded every member as the hosting provider —
+     *         see the forum_users geo migration.
      * @return string The confirmation link that was mailed.
      */
-    public function register(Site $site, array $fields, ?string $packedIp, bool $marketingConsent): string
+    public function register(Site $site, array $fields, array $origin, bool $marketingConsent): string
     {
         $member = ForumUser::create([
             ...$fields,
             'site_id' => $site->id,
         ]);
-
-        $member->registration_ip = $packedIp;
 
         /*
          * Consent, stamped at the moment it was given.
@@ -65,6 +70,15 @@ class ForumAccountService
         }
 
         $member->save();
+
+        /*
+         * WHERE FROM, written after the row exists because it needs an id to
+         * queue a lookup against. The row decides whether geography is owed —
+         * see ForumUser::recordRegistrationOrigin().
+         */
+        if ($member->recordRegistrationOrigin($origin['ip'], $origin['source'], $origin['country_hint'])) {
+            ResolveSignupGeo::for($member);
+        }
 
         $link = $this->verificationLink($member, $site);
 
@@ -135,9 +149,17 @@ class ForumAccountService
      * Link the Google id and save, creating the account if it is new.
      *
      * @param  array{sub: string, email: string, name: string}  $identity
+     * @param  array{ip: string|null, source: string|null, country_hint: string|null}  $origin
+     *         Where the request came from. Recorded only for an account this
+     *         call CREATES — a returning member signing in again has a
+     *         registration origin already, and overwriting it with today's
+     *         address would turn "where they signed up" into "where they last
+     *         signed in", which is a different column and one nothing asks for.
      */
-    public function linkGoogle(ForumUser $member, array $identity): void
+    public function linkGoogle(ForumUser $member, array $identity, array $origin = ['ip' => null, 'source' => null, 'country_hint' => null]): void
     {
+        $isNew = ! $member->exists;
+
         $member->forceFill([
             'google_id' => $identity['sub'],
             // Google has verified the address. An account that arrived this way
@@ -145,6 +167,10 @@ class ForumAccountService
             'email_verified_at' => $member->email_verified_at ?? now(),
             'last_seen_at' => now(),
         ])->save();
+
+        if ($isNew && $member->recordRegistrationOrigin($origin['ip'], $origin['source'], $origin['country_hint'])) {
+            ResolveSignupGeo::for($member);
+        }
     }
 
     /**

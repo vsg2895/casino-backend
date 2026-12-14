@@ -237,11 +237,20 @@ class NewsletterController extends Controller
                 // a spreadsheet can sort and filter an empty cell but not a word
                 // pretending to be a date.
                 $n->verified_at?->format(self::EXPORT_DATE_FORMAT) ?? '',
+                // Where from. `IP source` rides along for the same reason it
+                // does on screen: without it a reader cannot tell a
+                // subscriber's own country from one of our own hops, and a
+                // spreadsheet gets forwarded to people who never saw the
+                // screen's explanation of the difference.
+                $n->ip_address ?? '',
+                $n->ip_source ?? '',
+                $n->country ?? $n->country_code ?? '',
+                $n->city ?? '',
             ]);
 
         return CsvExport::download(
             'newsletter.csv',
-            ['Email address', 'Created at', 'Verified at'],
+            ['Email address', 'Created at', 'Verified at', 'IP address', 'IP source', 'Country', 'City'],
             $rows,
         );
     }

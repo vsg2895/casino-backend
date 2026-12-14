@@ -11,6 +11,7 @@ use App\Models\Site;
 use App\Services\Auth\GoogleIdentityService;
 use App\Services\Forum\ForumAccountService;
 use App\Services\Forum\ForumPasswordResetService;
+use App\Services\VisitorIpResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -31,6 +32,7 @@ class ForumAuthController extends Controller
     public function __construct(
         private readonly ForumAccountService $accounts,
         private readonly ForumPasswordResetService $resets,
+        private readonly VisitorIpResolver $ips,
     ) {}
 
     /**
@@ -48,7 +50,7 @@ class ForumAuthController extends Controller
         $link = $this->accounts->register(
             $site,
             $request->safe()->only(['display_name', 'email', 'password']),
-            $this->packedIp($request),
+            $this->ips->resolveOrigin($request),
             $request->boolean('marketing_consent'),
         );
 
@@ -144,7 +146,7 @@ class ForumAuthController extends Controller
             return response()->json(['message' => 'This account cannot sign in.'], Response::HTTP_FORBIDDEN);
         }
 
-        $this->accounts->linkGoogle($member, $identity);
+        $this->accounts->linkGoogle($member, $identity, $this->ips->resolveOrigin($request));
 
         return response()->json([
             'data' => [
@@ -265,13 +267,6 @@ class ForumAuthController extends Controller
             // for anything else.
             'role' => $member->role,
         ];
-    }
-
-    private function packedIp(Request $request): ?string
-    {
-        $ip = (string) $request->ip();
-
-        return filter_var($ip, FILTER_VALIDATE_IP) !== false ? inet_pton($ip) : null;
     }
 
     private function site(): Site

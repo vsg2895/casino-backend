@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\{SoftDeletes, Model};
+use App\Models\Contracts\SignupGeoLocatable;
+use Illuminate\Database\Eloquent\{Builder, SoftDeletes, Model};
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
 
-class Newsletter extends Model
+class Newsletter extends Model implements SignupGeoLocatable
 {
     use SoftDeletes;
 
@@ -36,6 +37,10 @@ class Newsletter extends Model
             // $fillable. Non-null means the post-verification promotion has been
             // claimed (and, unless a send failed and released it, delivered).
             'verification_promotion_sent_at' => 'datetime',
+            // When geography was last ATTEMPTED for `ip_address`, successful or
+            // not. Like the two above it is never mass-assigned: the origin of
+            // a signup is observed, never submitted.
+            'geo_resolved_at' => 'datetime',
         ];
     }
 
@@ -130,6 +135,100 @@ class Newsletter extends Model
                 }
             })
             ->first();
+    }
+
+    /**
+     * Record WHERE this signup came from, and say whether geography is now owed.
+     *
+     * Called on every subscribe, including a re-subscribe by somebody already
+     * on the list — a fresh opt-in is a fresh observation, and a subscriber who
+     * has moved country since last year should not be filed under the old one.
+     *
+     * An UNCHANGED address writes nothing and returns false. That is what keeps
+     * a visitor who submits the form three times from buying three lookups, and
+     * it is why the method answers "is a lookup owed" rather than just mutating:
+     * the decision depends on state only this row can see.
+     *
+     * A CHANGED address clears the previous verdict rather than keeping it
+     * beside the new address. Half-stale geography — last year's city against
+     * this year's IP — is worse than none, because nothing on the row says
+     * which half is which.
+     *
+     * @param  string|null  $ip      The visitor's address, already classified as public.
+     * @param  string|null  $source  Which claim it came from (SpecialOfferVisitIp::SERVER_TYPES).
+     * @param  string|null  $hint    Cloudflare's own country verdict, free and instant.
+     * @return bool Whether a geo lookup should be queued for this row.
+     */
+    public function recordSignupOrigin(?string $ip, ?string $source, ?string $hint): bool
+    {
+        if ($ip === null) {
+            return false;
+        }
+
+        if ($this->ip_address === $ip) {
+            // Same address, so the verdict on file still belongs to it. The
+            // only thing worth writing is a country we did not have — the hint
+            // is free, and a row sitting behind a backed-up queue should not
+            // be blank when Cloudflare already said where it was.
+            if ($this->country_code === null && $hint !== null) {
+                $this->forceFill(['country_code' => $hint])->save();
+            }
+
+            return false;
+        }
+
+        $this->forceFill([
+            'ip_address'      => $ip,
+            'ip_source'       => $source,
+            'country_code'    => $hint,
+            'country'         => null,
+            'region'          => null,
+            'city'            => null,
+            'geo_resolved_at' => null,
+        ])->save();
+
+        return true;
+    }
+
+    public function signupGeoIp(): ?string
+    {
+        return $this->ip_address;
+    }
+
+    public function signupGeoAttempted(): bool
+    {
+        return $this->geo_resolved_at !== null;
+    }
+
+    public function applySignupGeo(?array $geo): void
+    {
+        if ($geo === null) {
+            // Stamped even on a miss, or every retry re-buys the same dead
+            // address. Whatever country the Cloudflare hint already wrote stays.
+            $this->forceFill(['geo_resolved_at' => now()])->save();
+
+            return;
+        }
+
+        $this->forceFill(array_filter([
+            'country_code' => $geo['country_code'],
+            'country'      => $geo['country'],
+            'region'       => $geo['region'],
+            'city'         => $geo['city'],
+        ], static fn (?string $value): bool => $value !== null) + [
+            'geo_resolved_at' => now(),
+        ])->save();
+    }
+
+    /**
+     * Rows with an address and no verdict yet — what the backfill command walks.
+     *
+     * @param  Builder<Newsletter>  $query
+     * @return Builder<Newsletter>
+     */
+    public function scopeAwaitingSignupGeo(Builder $query): Builder
+    {
+        return $query->whereNotNull('ip_address')->whereNull('geo_resolved_at');
     }
 
     public function site(): BelongsTo

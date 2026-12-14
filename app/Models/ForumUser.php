@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Models\Contracts\SignupGeoLocatable;
 use Illuminate\Database\Eloquent\{Builder, SoftDeletes};
 use Illuminate\Database\Eloquent\Relations\{HasMany, BelongsTo};
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -17,7 +18,7 @@ use Laravel\Sanctum\HasApiTokens;
  * separate token lifetime. See the migration for why that separation is not
  * negotiable.
  */
-class ForumUser extends Authenticatable
+class ForumUser extends Authenticatable implements SignupGeoLocatable
 {
     use HasApiTokens, SoftDeletes;
 
@@ -83,6 +84,10 @@ class ForumUser extends Authenticatable
             'verification_promotion_sent_at' => 'datetime',
             'banned_until'         => 'datetime',
             'last_seen_at'         => 'datetime',
+            // When geography was last ATTEMPTED for `registration_ip`,
+            // successful or not. Never mass-assigned: where somebody
+            // registered from is observed, never submitted.
+            'registration_geo_resolved_at' => 'datetime',
             'password'             => 'hashed',
             'trust_level'          => 'integer',
             'posts_count'          => 'integer',
@@ -236,5 +241,111 @@ class ForumUser extends Authenticatable
     public function scopeOnlineSince(Builder $query, Carbon $since): Builder
     {
         return $query->where('last_seen_at', '>=', $since);
+    }
+
+    /**
+     * `registration_ip` as text, or null.
+     *
+     * The column is varbinary(16) — inet_pton output — because it was built to
+     * be compared, not read. It is read now, on the admin's Users screen, and
+     * this is the one place that knows how to turn it back. `@inet_ntop`
+     * because a row truncated by an older write is a corrupt value, not an
+     * exception: the screen should show no address, not fail to render.
+     */
+    public function registrationIpText(): ?string
+    {
+        $packed = $this->registration_ip;
+
+        if (! is_string($packed) || $packed === '') {
+            return null;
+        }
+
+        $text = @inet_ntop($packed);
+
+        return $text === false ? null : $text;
+    }
+
+    /**
+     * Record WHERE this registration came from, and say whether geography is owed.
+     *
+     * Mirrors {@see Newsletter::recordSignupOrigin()} exactly, including the
+     * rule that an unchanged address writes nothing — see that method for why
+     * the decision cannot live in the caller.
+     *
+     * @param  string|null  $ip      The member's address, already classified as public.
+     * @param  string|null  $source  Which claim it came from (SpecialOfferVisitIp::SERVER_TYPES).
+     * @param  string|null  $hint    Cloudflare's own country verdict, free and instant.
+     * @return bool Whether a geo lookup should be queued for this member.
+     */
+    public function recordRegistrationOrigin(?string $ip, ?string $source, ?string $hint): bool
+    {
+        if ($ip === null) {
+            return false;
+        }
+
+        if ($this->registrationIpText() === $ip) {
+            if ($this->registration_country_code === null && $hint !== null) {
+                $this->forceFill(['registration_country_code' => $hint])->save();
+            }
+
+            return false;
+        }
+
+        $packed = @inet_pton($ip);
+
+        if ($packed === false) {
+            return false;
+        }
+
+        $this->forceFill([
+            'registration_ip'              => $packed,
+            'registration_ip_source'       => $source,
+            'registration_country_code'    => $hint,
+            'registration_country'         => null,
+            'registration_region'          => null,
+            'registration_city'            => null,
+            'registration_geo_resolved_at' => null,
+        ])->save();
+
+        return true;
+    }
+
+    public function signupGeoIp(): ?string
+    {
+        return $this->registrationIpText();
+    }
+
+    public function signupGeoAttempted(): bool
+    {
+        return $this->registration_geo_resolved_at !== null;
+    }
+
+    public function applySignupGeo(?array $geo): void
+    {
+        if ($geo === null) {
+            $this->forceFill(['registration_geo_resolved_at' => now()])->save();
+
+            return;
+        }
+
+        $this->forceFill(array_filter([
+            'registration_country_code' => $geo['country_code'],
+            'registration_country'      => $geo['country'],
+            'registration_region'       => $geo['region'],
+            'registration_city'         => $geo['city'],
+        ], static fn (?string $value): bool => $value !== null) + [
+            'registration_geo_resolved_at' => now(),
+        ])->save();
+    }
+
+    /**
+     * Members with an address and no verdict yet — what the backfill walks.
+     *
+     * @param  Builder<ForumUser>  $query
+     * @return Builder<ForumUser>
+     */
+    public function scopeAwaitingSignupGeo(Builder $query): Builder
+    {
+        return $query->whereNotNull('registration_ip')->whereNull('registration_geo_resolved_at');
     }
 }

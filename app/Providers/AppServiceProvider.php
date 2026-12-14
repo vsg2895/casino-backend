@@ -23,6 +23,7 @@ use App\Repositories\Contracts\CmsPageRepositoryInterface;
 use App\Services\Mail\Transport\{MailgunApiTransport, SendgridClickTrackingClient};
 use App\Support\Seo\SeoResolver;
 use App\Services\SiteContentResolver;
+use App\Services\VisitorIpResolver;
 use App\Models\CasinoSiteContent;
 use App\Models\SpecialOfferSiteContent;
 use App\Observers\SiteContentObserver;
@@ -150,9 +151,28 @@ class AppServiceProvider extends ServiceProvider
          * subscribe limiter below, where a 5/minute limit actually admitted
          * three.
          */
-        RateLimiter::for('forum-post', static function ($request): array {
+        /*
+         * ── EVERY LIMITER BELOW KEYS ON visitorKey(), NOT $request->ip() ───
+         *
+         * These endpoints are called by a site's Next.js server on a visitor's
+         * behalf, through Cloudflare. `$request->ip()` therefore resolves to
+         * the SAME address for every visitor on that site — the Cloudflare
+         * edge — so each limit below was not "per visitor" but "per SITE":
+         * `forum-register` admitted ten registrations A DAY across the whole
+         * domain, and the seventh person to sign in within a minute was
+         * refused because six strangers had.
+         *
+         * The numbers are unchanged. Only the key is, to the address the site
+         * states for the visitor it is serving — believed under the same
+         * trusted-proxy rule as everywhere else, so a direct caller is still
+         * keyed on their own unforgeable peer address and cannot mint keys by
+         * rotating a header. See VisitorIpResolver::throttleKey().
+         */
+        $visitorKey = static fn ($request): string => app(VisitorIpResolver::class)->throttleKey($request);
+
+        RateLimiter::for('forum-post', static function ($request) use ($visitorKey): array {
             $memberId = $request->user()?->id ?? 'guest';
-            $ip = $request->ip();
+            $ip = $visitorKey($request);
 
             return [
                 Limit::perMinute(3)->by("forum-post-min:{$memberId}"),
@@ -172,8 +192,32 @@ class AppServiceProvider extends ServiceProvider
          * can do anything else, and a real person registers once.
          */
         RateLimiter::for('forum-register', static fn ($request): array => [
-            Limit::perMinute(2)->by('forum-register-min:'.$request->ip()),
-            Limit::perDay(10)->by('forum-register-day:'.$request->ip()),
+            Limit::perMinute(2)->by('forum-register-min:'.$visitorKey($request)),
+            Limit::perDay(10)->by('forum-register-day:'.$visitorKey($request)),
+        ]);
+
+        /*
+         * Sign in. Tight, IP-keyed, and the endpoint answers a bad address and
+         * a bad password with one generic message, so it cannot be used to
+         * enumerate accounts — the same shape as the admin login limiter.
+         *
+         * A NAMED limiter rather than the inline `throttle:6,1` it replaces,
+         * purely so the key can be the visitor's: an inline throttle keys on
+         * `$request->ip()`, which on this endpoint is one address shared by
+         * everybody on the site. Six sign-ins a minute for an entire domain is
+         * not a brute-force defence, it is an outage.
+         */
+        RateLimiter::for('forum-login', static fn ($request): array => [
+            Limit::perMinute(6)->by('forum-login:'.$visitorKey($request)),
+        ]);
+
+        /*
+         * Google sign-in. Looser than the password form because there is no
+         * secret here to guess — the ID token either verifies against Google
+         * or it does not. Named for the same reason as the limiter above.
+         */
+        RateLimiter::for('forum-google', static fn ($request): array => [
+            Limit::perMinute(12)->by('forum-google:'.$visitorKey($request)),
         ]);
 
         /*
@@ -181,8 +225,8 @@ class AppServiceProvider extends ServiceProvider
          * flood is doing us a favour — and capped per IP so the queue itself
          * cannot be flooded.
          */
-        RateLimiter::for('forum-report', static function ($request): array {
-            $who = $request->user()?->id ?? $request->ip();
+        RateLimiter::for('forum-report', static function ($request) use ($visitorKey): array {
+            $who = $request->user()?->id ?? $visitorKey($request);
 
             return [
                 Limit::perMinute(10)->by("forum-report-min:{$who}"),
@@ -206,8 +250,8 @@ class AppServiceProvider extends ServiceProvider
          * address — `verify.site` does no rate limiting of its own.
          */
         RateLimiter::for('subscribe', static fn ($request): array => [
-            Limit::perMinute(5)->by('subscribe-min:'.$request->ip()),
-            Limit::perHour(20)->by('subscribe-hour:'.$request->ip()),
+            Limit::perMinute(5)->by('subscribe-min:'.$visitorKey($request)),
+            Limit::perHour(20)->by('subscribe-hour:'.$visitorKey($request)),
         ]);
 
         /*

@@ -54,6 +54,18 @@ class ProcessNewsletterSubscription implements ShouldQueue
          */
         public readonly ?string $validationVerdict = null,
         public readonly ?float $validationScore = null,
+        /**
+         * WHERE the signup came from, resolved in the request.
+         *
+         * Resolved there and carried here because a queued job has no request:
+         * by the time a worker picks this up the only address available is the
+         * worker's own. See {@see \App\Services\VisitorIpResolver} for why
+         * the one the site states beats everything a proxy chain claims.
+         */
+        public readonly ?string $signupIp = null,
+        public readonly ?string $signupIpSource = null,
+        /** Cloudflare's own country verdict — free, instant, and often all there is. */
+        public readonly ?string $signupCountryHint = null,
     ) {
         $this->onQueue(self::ON_QUEUE);
     }
@@ -71,6 +83,22 @@ class ProcessNewsletterSubscription implements ShouldQueue
         );
 
         $this->stampValidation($newsletter);
+
+        /*
+         * WHERE FROM, recorded on every subscribe including a repeat.
+         *
+         * A re-subscribe is a fresh opt-in and therefore a fresh observation —
+         * somebody who has moved country since last year must not stay filed
+         * under the old one. The row itself decides whether that is actually a
+         * change and whether a lookup is owed, because only it can see the
+         * address already on file; see Newsletter::recordSignupOrigin().
+         *
+         * Before the restore below on purpose: a trashed row being brought
+         * back is still the row whose origin this is.
+         */
+        if ($newsletter->recordSignupOrigin($this->signupIp, $this->signupIpSource, $this->signupCountryHint)) {
+            ResolveSignupGeo::for($newsletter);
+        }
 
         $resubscribed = $newsletter->trashed();
         if ($resubscribed) {

@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 /*
- * IP intelligence for Special Offer visit tracking.
+ * IP intelligence for Special Offer visit tracking AND for signups — the
+ * country shown beside each newsletter subscriber and each forum registration.
+ * One provider, one cache and one token for all three; see ResolveVisitGeoInfo
+ * and ResolveSignupGeo.
  *
  * The driver is an env because it legitimately differs per environment — the
  * test suite must never make a paid call — while the cache TTL and the

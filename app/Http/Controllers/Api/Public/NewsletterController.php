@@ -13,12 +13,16 @@ use App\Models\Newsletter;
 use App\Models\Site;
 use App\Models\Unsubscribe;
 use App\Services\Validation\SubscribeValidationGate;
+use App\Services\VisitorIpResolver;
 use App\Support\Validation\ValidationMessage;
 use Illuminate\Http\JsonResponse;
 
 class NewsletterController extends Controller
 {
-    public function __construct(private readonly SubscribeValidationGate $gate) {}
+    public function __construct(
+        private readonly SubscribeValidationGate $gate,
+        private readonly VisitorIpResolver $ips,
+    ) {}
 
     public function store(SubscribeNewsletterRequest $request): JsonResponse
     {
@@ -73,12 +77,32 @@ class NewsletterController extends Controller
         // subscriptions (see ProcessNewsletterSubscription).
         $verdict = $this->gate->lastResult();
 
+        /*
+         * WHERE the subscriber is, resolved HERE and not in the job.
+         *
+         * A worker has no request. By the time one picks the job up the only
+         * address in scope is the worker's own, so the observation has to be
+         * made while the request is still open and carried along with it.
+         *
+         * The address that counts is the one the site STATES in `X-Visitor-IP`:
+         * this endpoint is called by the site's Next.js server through
+         * Cloudflare, which rewrites CF-Connecting-IP with the address of
+         * whoever called it — so reading the usual headers files every
+         * subscriber under the hosting provider's address and the datacentre's
+         * country. VisitorIpResolver gives the site's claim top priority and
+         * says which claim it used, which is what `ip_source` records.
+         */
+        $origin = $this->ips->resolveOrigin($request);
+
         ProcessNewsletterSubscription::dispatch(
             $site->id,
             $email,
             $request->validated('full_name'),
             $verdict?->verdict,
             $verdict?->score,
+            $origin['ip'],
+            $origin['source'],
+            $origin['country_hint'],
         );
 
         // `email_sent` so the form can tell the visitor the truth. Without it the
