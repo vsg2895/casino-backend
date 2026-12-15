@@ -199,6 +199,44 @@ class SpecialOffer extends Model
     }
 
     /**
+     * A HAND-TYPED address, kept as the editor wrote it.
+     *
+     * Deliberately NOT {@see slugBase()}. That one builds an address out of a
+     * title, where every separator is one the generator chose, so turning
+     * anything non-alphanumeric into a hyphen is right. A slug an editor types
+     * is a decision, and rewriting its separators silently undid it: typing
+     * `bitstarz_casino_best` saved `bitstarz-casino-best`, over and over, with
+     * nothing on screen to explain why.
+     *
+     * So underscores and hyphens survive EXACTLY as typed. Everything else is
+     * still normalised, because the result has to be a usable URL whatever is
+     * pasted into the field: lowercased, transliterated to ASCII, and any other
+     * run of characters — spaces above all — collapsed to a single hyphen.
+     * Leading and trailing separators are trimmed.
+     *
+     * Returns '' for input that holds nothing usable, which the Form Request
+     * treats as an empty field: the documented "rebuild it from the title"
+     * gesture.
+     *
+     * A NOTE ON SEO, since this changed on request: Google treats a hyphen as a
+     * word separator and an underscore as a joiner, so `casino_best` reads to a
+     * crawler as one token. Hyphens remain what the generator produces, and
+     * what an address built from a title will always use.
+     */
+    public static function normaliseTypedSlug(string $slug): string
+    {
+        return Str::of($slug)
+            ->lower()
+            // Before ascii(), which would drop both characters silently.
+            ->replace('%', ' percent ')
+            ->replace('&', ' and ')
+            ->ascii()
+            ->replaceMatches('/[^a-z0-9_-]+/', '-')
+            ->trim('-_')
+            ->value();
+    }
+
+    /**
      * Title (optionally prefixed by the casino) → a hyphenated, a-z0-9 slug.
      *
      * Public because the admin's update request normalises a hand-typed slug

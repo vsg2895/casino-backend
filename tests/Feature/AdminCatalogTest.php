@@ -256,16 +256,16 @@ class AdminCatalogTest extends TestCase
             'rating'    => 5,
         ])->assertCreated()->json('data.id');
 
-        // Typed with underscores, stored with hyphens: the request normalises a
-        // hand-written address through the same slugBase() the generator uses,
-        // so the two cannot drift into different shapes. The editor's CHOICE is
-        // what survives — the casino prefix is not added to a hand-written one.
+        // Typed with underscores, STORED WITH UNDERSCORES: a hand-written
+        // address is a decision, and rewriting its separators silently undid
+        // it. The editor's choice survives in full — the casino prefix is not
+        // added to a hand-written address either.
         $this->putJson("/api/v1/admin/special-offers/{$id}", [
             'title' => 'Renamed Entirely',
             'slug'  => 'my_chosen_address',
-        ])->assertOk()->assertJsonPath('data.slug', 'my-chosen-address');
+        ])->assertOk()->assertJsonPath('data.slug', 'my_chosen_address');
 
-        $this->assertSame('my-chosen-address', SpecialOffer::find($id)->slug);
+        $this->assertSame('my_chosen_address', SpecialOffer::find($id)->slug);
     }
 
     /**
@@ -410,6 +410,77 @@ class AdminCatalogTest extends TestCase
             'site_id'     => $site->id,
             'source_path' => '/casinos/third-brand',
         ]);
+    }
+
+    /**
+     * The reported bug: an address typed with underscores came back hyphenated.
+     *
+     * `bitstarz_casino_best_knggev` was normalised through the title
+     * generator's slugBase(), which turns every non-alphanumeric run into a
+     * hyphen — so the field reverted on every save with nothing on screen to
+     * say why. A typed address now keeps its separators.
+     */
+    public function test_a_typed_link_keeps_its_underscores(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+        $casino = Casino::factory()->create();
+        $casino->sites()->attach($site->id, ['active' => true, 'affiliate_url' => 'https://example.com/go']);
+
+        $id = $this->postJson('/api/v1/admin/special-offers', [
+            'casino_id' => $casino->id,
+            'title'     => 'Bitstarz Casino Best',
+            'rating'    => 5,
+        ])->assertCreated()->json('data.id');
+
+        $generated = SpecialOffer::find($id)->slug;
+
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['slug' => 'bitstarz_casino_best_knggev'])
+            ->assertOk()
+            ->assertJsonPath('data.slug', 'bitstarz_casino_best_knggev');
+
+        $this->assertSame('bitstarz_casino_best_knggev', SpecialOffer::find($id)->slug);
+
+        // It survives a save that does not mention the address at all.
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['rating' => 4])->assertOk();
+        $this->assertSame('bitstarz_casino_best_knggev', SpecialOffer::find($id)->slug);
+
+        // And the old address still answers.
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $site->id,
+            'source_path'      => "/special-offers/{$generated}",
+            'destination_path' => '/special-offers/bitstarz_casino_best_knggev',
+        ]);
+    }
+
+    /**
+     * What normalisation still does to a typed address.
+     *
+     * Separators are the editor's; everything else has to end up a usable URL.
+     */
+    public function test_a_typed_link_is_still_made_url_safe(): void
+    {
+        $this->actingAsAdmin();
+        $casino = Casino::factory()->create();
+
+        $id = $this->postJson('/api/v1/admin/special-offers', [
+            'casino_id' => $casino->id,
+            'title'     => 'Welcome Offer',
+            'rating'    => 5,
+        ])->assertCreated()->json('data.id');
+
+        $cases = [
+            '  Mixed Case Spaces  ' => 'mixed-case-spaces',
+            'keeps_both-kinds'      => 'keeps_both-kinds',
+            '__trimmed__'           => 'trimmed',
+            'dropped!!chars'        => 'dropped-chars',
+        ];
+
+        foreach ($cases as $typed => $stored) {
+            $this->putJson("/api/v1/admin/special-offers/{$id}", ['slug' => $typed])
+                ->assertOk()
+                ->assertJsonPath('data.slug', $stored);
+        }
     }
 
     public function test_an_editor_can_set_the_slug_and_free_text_is_normalised(): void

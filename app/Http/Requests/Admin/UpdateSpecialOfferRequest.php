@@ -29,22 +29,23 @@ class UpdateSpecialOfferRequest extends FormRequest
             /*
              * The public address, editable on purpose.
              *
-             * A slug is generated once, from the title, and never regenerated —
-             * renaming an offer must not silently move a URL that is already
-             * indexed or linked (see SpecialOffer::booted()). The cost of that
-             * rule was that a duplicate kept its "(Copy)" wording in the URL
-             * forever: duplicate "2nd Deposit Bonus", rename the copy to "3rd
-             * Deposit Bonus", and the link still read
-             * `2nd_deposit_bonus_copy_mvlqbz`.
+             * A slug is minted once, from the casino and the title, and never
+             * regenerated: renaming an offer must not move a URL that is
+             * already indexed, linked, or sitting in an email that has been
+             * sent (see SpecialOffer::booted()). This field is therefore the
+             * only thing that can move it — which is why it is editable, and
+             * why what an editor types here is kept as typed.
              *
-             * So the address becomes something an editor can set, rather than
-             * something only a developer could change. Sending it EMPTY is the
-             * documented "regenerate from the current title" gesture — the
-             * model's saving hook builds a fresh slug whenever the column is
-             * blank.
+             * Sending it EMPTY is the documented "rebuild it from the current
+             * title" gesture: the model's saving hook builds a fresh slug
+             * whenever the column is blank. That is what the admin's
+             * "Build the link from the title" checkbox posts. Either way the
+             * controller leaves a 301 behind (SlugRedirectService).
              *
-             * Normalised in prepareForValidation(), so an editor may type
-             * "3rd Deposit Bonus" and get `3rd_deposit_bonus`. Unique across
+             * Normalised in prepareForValidation() by
+             * SpecialOffer::normaliseTypedSlug(), which lowercases and makes
+             * the string URL-safe but LEAVES THE SEPARATORS ALONE: type
+             * `bitstarz_casino_best` and that is what is stored. Unique across
              * every row INCLUDING soft-deleted ones, matching
              * SpecialOffer::generateUniqueSlug() — a trashed offer still owns
              * its address until it is purged, and may yet be restored.
@@ -54,12 +55,18 @@ class UpdateSpecialOfferRequest extends FormRequest
                 'nullable',
                 'string',
                 'max:255',
-                // HYPHENS, not underscores. Google treats a hyphen as a word
-                // separator and an underscore as a joiner, so
-                // `2nd_deposit_bonus` was one token to it. The generator
-                // produces this shape too — a rule that rejected what
-                // SpecialOffer::slugBase() emits would fail its own output.
-                'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/',
+                /*
+                 * Hyphens AND underscores, both as typed.
+                 *
+                 * This was hyphens only, on the SEO argument that Google reads
+                 * an underscore as a joiner rather than a word separator. That
+                 * is still true and the generator still produces hyphens — but
+                 * it was being applied to an address an editor typed on
+                 * purpose, which is theirs to decide. The rule accepts what
+                 * SpecialOffer::normaliseTypedSlug() emits, so it can never
+                 * reject its own normaliser's output.
+                 */
+                'regex:/^[a-z0-9]+(?:[-_]+[a-z0-9]+)*$/',
                 // `special_offer` — the parameter name apiResource derives from
                 // the `special-offers` URI, NOT the camelCase one the duplicate
                 // route spells out. Getting it wrong returns null, ignore(null)
@@ -115,11 +122,9 @@ class UpdateSpecialOfferRequest extends FormRequest
             return;
         }
 
-        $slug = trim((string) $this->input('slug'));
+        $slug = SpecialOffer::normaliseTypedSlug((string) $this->input('slug'));
 
-        $this->merge([
-            'slug' => $slug === '' ? null : SpecialOffer::slugBase($slug),
-        ]);
+        $this->merge(['slug' => $slug === '' ? null : $slug]);
     }
 
     /** @return array<string, string> */
@@ -127,7 +132,7 @@ class UpdateSpecialOfferRequest extends FormRequest
     {
         return [
             'slug.unique' => 'Another offer already uses that link. Pick a different one.',
-            'slug.regex'  => 'A link may only contain lowercase letters, numbers and hyphens.',
+            'slug.regex'  => 'A link may only contain lowercase letters, numbers, hyphens and underscores.',
         ];
     }
 }
