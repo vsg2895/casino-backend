@@ -79,6 +79,69 @@ class AdminCatalogTest extends TestCase
     }
 
     /**
+     * The admin DOES get the internal name, and it never touches the address.
+     *
+     * The pair to
+     * PublicCatalogTest::test_the_internal_name_is_absent_from_every_public_payload:
+     * one side proves a site cannot see it, this one proves the admin can set
+     * it, read it back, and that naming a row is not renaming it.
+     */
+    public function test_an_offer_carries_an_internal_name_for_the_admin_only(): void
+    {
+        $this->actingAsAdmin();
+        $casino = Casino::factory()->create();
+
+        $id = $this->postJson('/api/v1/admin/special-offers', [
+            'casino_id' => $casino->id,
+            'title'     => '100 Free Spins In Bitstarz Casino',
+            'name'      => 'BitStarz — Q1 registration spins',
+            'rating'    => 5,
+        ])->assertCreated()
+            ->assertJsonPath('data.name', 'BitStarz — Q1 registration spins')
+            ->json('data.id');
+
+        $slug = SpecialOffer::find($id)->slug;
+        // Built from the TITLE, never from the internal name.
+        $this->assertSame("{$casino->slug}-100-free-spins-in-bitstarz-casino", $slug);
+
+        $this->getJson("/api/v1/admin/special-offers/{$id}")
+            ->assertOk()
+            ->assertJsonPath('data.name', 'BitStarz — Q1 registration spins')
+            ->assertJsonPath('data.title', '100 Free Spins In Bitstarz Casino');
+
+        // Renaming the label moves neither the title nor the address.
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['name' => 'Something else'])->assertOk();
+
+        $offer = SpecialOffer::find($id);
+        $this->assertSame('Something else', $offer->name);
+        $this->assertSame('100 Free Spins In Bitstarz Casino', $offer->title);
+        $this->assertSame($slug, $offer->slug);
+    }
+
+    public function test_a_blank_internal_name_is_stored_as_null(): void
+    {
+        // So "no name" is one value and the admin's fallback to the title is a
+        // single check, rather than "" on some rows and null on others.
+        $this->actingAsAdmin();
+        $casino = Casino::factory()->create();
+
+        $id = $this->postJson('/api/v1/admin/special-offers', [
+            'casino_id' => $casino->id,
+            'title'     => 'Welcome Offer',
+            'name'      => '   ',
+            'rating'    => 5,
+        ])->assertCreated()->json('data.id');
+
+        $this->assertNull(SpecialOffer::find($id)->name);
+
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['name' => 'Named'])->assertOk();
+        $this->assertSame('Named', SpecialOffer::find($id)->name);
+
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['name' => ''])->assertOk();
+        $this->assertNull(SpecialOffer::find($id)->name, 'emptying the field clears it');
+    }
+
+    /**
      * Renaming an offer LEAVES ITS URL WHERE IT IS.
      *
      * This asserted the opposite for a while: the slug was rebuilt from every

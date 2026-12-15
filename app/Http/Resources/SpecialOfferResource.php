@@ -52,6 +52,20 @@ class SpecialOfferResource extends JsonResource
             'bonus_category_name' => $this->bonusCategory?->name,
             'casino'             => new CasinoResource($this->whenLoaded('casino')),
             'title'              => $this->title,
+            /*
+             * The INTERNAL name — the admin's label, and admin-only.
+             *
+             * Included only when no site is bound to the request. `current_site`
+             * is bound by the public site-key middleware and by nothing else,
+             * so this is the same test `seoBlock()` below already uses to tell
+             * the two callers apart: present for the admin, absent from every
+             * public payload and from everything SiteCache stores.
+             *
+             * Absent rather than null, so a site that somehow read this shape
+             * cannot render an empty internal label — and so the key cannot
+             * drift into a public cache entry the next time one is warmed.
+             */
+            ...(app()->bound('current_site') ? [] : ['name' => $this->name]),
             'slug'               => $this->slug,
             'image_path'         => $this->image_path,
             'banner_image'       => $this->banner_image,

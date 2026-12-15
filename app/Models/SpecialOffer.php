@@ -20,6 +20,9 @@ class SpecialOffer extends Model
         'casino_id',
         'bonus_category_id',
         'title',
+        // The admin's own label for this row. Never published — see the
+        // migration 2026_12_21_100000 and SpecialOfferResource.
+        'name',
         'slug',
         'image_path',
         'banner_image',

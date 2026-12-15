@@ -22,6 +22,10 @@ class UpdateSpecialOfferRequest extends FormRequest
             'casino_id'          => ['sometimes', 'required', 'integer', 'exists:casinos,id'],
             'bonus_category_id' => ['nullable', 'integer', 'exists:bonus_categories,id'],
             'title'              => ['sometimes', 'required', 'string', 'max:255'],
+            // The admin's own label for the row — optional, never published.
+            // Blank is stored as NULL so "no name" is one value, not two, and
+            // the admin's fallback to the title is a single check.
+            'name'               => ['nullable', 'string', 'max:255'],
             /*
              * The public address, editable on purpose.
              *
@@ -99,6 +103,14 @@ class UpdateSpecialOfferRequest extends FormRequest
      */
     protected function prepareForValidation(): void
     {
+        // An all-whitespace internal name is no name: NULL, so the admin's
+        // "name, else title" fallback stays a single check.
+        if ($this->has('name')) {
+            $name = trim((string) $this->input('name'));
+
+            $this->merge(['name' => $name === '' ? null : $name]);
+        }
+
         if (! $this->has('slug')) {
             return;
         }

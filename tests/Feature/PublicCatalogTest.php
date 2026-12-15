@@ -132,6 +132,41 @@ class PublicCatalogTest extends TestCase
             ->assertOk()->assertJsonPath('data.slug', $mine->slug);
     }
 
+    /**
+     * The INTERNAL name never leaves the admin.
+     *
+     * `name` is the editor's own label for a row; `title` is what a visitor
+     * reads. A site receives the title and nothing else — the key is absent
+     * from the list, from the detail page, and therefore from everything
+     * SiteCache stores for that site.
+     */
+    public function test_the_internal_name_is_absent_from_every_public_payload(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $casino = $this->attachedCasino($site);
+
+        $offer = SpecialOffer::factory()->create([
+            'casino_id' => $casino->id,
+            'title'     => '100 Free Spins In Bitstarz Casino',
+            'name'      => 'BitStarz — Q1 registration spins',
+        ]);
+
+        $list = $this->getJson($this->publicBase($site) . '/special-offers', $this->siteHeaders($key))
+            ->assertOk()
+            ->json('data');
+
+        $this->assertSame('100 Free Spins In Bitstarz Casino', $list[0]['title']);
+        $this->assertArrayNotHasKey('name', $list[0]);
+
+        $detail = $this->getJson(
+            $this->publicBase($site) . '/special-offers/' . $offer->slug,
+            $this->siteHeaders($key),
+        )->assertOk()->json('data');
+
+        $this->assertSame('100 Free Spins In Bitstarz Casino', $detail['title']);
+        $this->assertArrayNotHasKey('name', $detail);
+    }
+
     public function test_special_offers_can_be_filtered_by_category(): void
     {
         [$site, $key] = $this->siteWithKey();

@@ -20,6 +20,10 @@ class StoreSpecialOfferRequest extends FormRequest
             'casino_id'          => ['required', 'integer', 'exists:casinos,id'],
             'bonus_category_id' => ['nullable', 'integer', 'exists:bonus_categories,id'],
             'title'              => ['required', 'string', 'max:255'],
+            // The admin's own label for the row — optional, never published.
+            // Blank is stored as NULL so "no name" is one value, not two, and
+            // the admin's fallback to the title is a single check.
+            'name'               => ['nullable', 'string', 'max:255'],
             'image_path'         => ['nullable', 'string', 'max:500'],
             'banner_image'       => ['nullable', 'string', 'max:500'],
             'bonuses'            => ['nullable', 'string', 'max:255'],
@@ -45,5 +49,22 @@ class StoreSpecialOfferRequest extends FormRequest
             'canonical_url' => ['nullable', 'string', 'max:500', 'regex:#^https?://#'],
             'noindex'       => ['sometimes', 'boolean'],
         ];
+    }
+
+    /**
+     * An all-whitespace internal name is no name.
+     *
+     * Stored as NULL rather than "", so the admin's "name, else title" fallback
+     * is one check and a row cannot be half-named.
+     */
+    protected function prepareForValidation(): void
+    {
+        if (! $this->has('name')) {
+            return;
+        }
+
+        $name = trim((string) $this->input('name'));
+
+        $this->merge(['name' => $name === '' ? null : $name]);
     }
 }
