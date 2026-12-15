@@ -115,7 +115,7 @@ class UpdateSpecialOfferRequest extends FormRequest
     {
         return [
             'slug.unique' => 'Another offer already uses that link. Pick a different one.',
-            'slug.regex'  => 'A link may only contain lowercase letters, numbers and underscores.',
+            'slug.regex'  => 'A link may only contain lowercase letters, numbers and hyphens.',
         ];
     }
 }

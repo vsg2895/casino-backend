@@ -59,6 +59,12 @@ class Casino extends Model
      * and uniqueness in {@see UpdateCasinoRequest}),
      * but simply renaming a casino must never move its public URL out from under
      * the pages already indexed against it.
+     *
+     * When an admin DOES change it, {@see \App\Services\SlugRedirectService}
+     * — called from `CasinoController::update()` — leaves a 301 behind on every
+     * attached site, for the detail page, the bonuses page and the `/go`
+     * click-out alike. That is what keeps a link in an email sent last month
+     * arriving somewhere.
      */
     public function getSlugOptions(): SlugOptions
     {

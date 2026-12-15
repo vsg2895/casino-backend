@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use App\Services\OfferSlugRedirectService;
+use App\Services\SlugRedirectService;
 use Database\Factories\SpecialOfferFactory;
 use Illuminate\Database\Eloquent\Relations\{HasMany, BelongsTo};
 use Illuminate\Database\Eloquent\{Model, Builder, SoftDeletes};
@@ -56,36 +56,34 @@ class SpecialOffer extends Model
     }
 
     /**
-     * Slug lifecycle: the address FOLLOWS THE TITLE, and the old address keeps
-     * working.
+     * Slug lifecycle: the address is MINTED ONCE and then owned by the admin.
      *
-     * Format is title-based and user-friendly: the title as lowercase words
-     * joined by "_", then a final "_" and a short letters-only unique token,
-     * e.g. "welcome_bonus_kmxopt".
+     * Format is casino-first and readable: `{casino-slug}-{offer-title}`, e.g.
+     * "bitstarz-100-free-spins".
      *
-     * Three cases, in the order they are decided:
+     * Two cases, in the order they are decided:
      *
      *  1. NO SLUG — on create, and on a duplicate, which replicates without
-     *     one. Generated from the title.
-     *  2. The admin typed a slug in this save. Theirs wins, untouched: an
-     *     address chosen by hand is a decision, not a derivative.
-     *  3. The TITLE changed and the slug did not. The slug is rebuilt from the
-     *     new title.
+     *     one. Generated from the casino and the title.
+     *  2. A SLUG EXISTS. It is left exactly as it is, whatever the save does to
+     *     the title. An address that is already published is a fact other
+     *     people have written down, not a derivative of the current wording.
      *
-     * ── Why case 3 is safe, when it was once forbidden ──────────────────────
+     * ── Why a rename no longer moves the address ───────────────────────────
      *
-     * It used to regenerate on every rename, and that was reverted because
-     * nothing wrote a redirect: whatever had been indexed or linked at the old
-     * URL simply began 404ing, and the only symptom was traffic that quietly
-     * stopped arriving.
+     * It used to rebuild the slug on every rename, with
+     * {@see SlugRedirectService} writing a 301 from the old path so
+     * nothing 404ed. The redirect worked, but the churn did not: fixing a typo
+     * in a title silently relocated a live, indexed page and left a redirect
+     * chain behind it, and the editor who corrected one word never asked for
+     * that. The owner chose the casino's behaviour instead (Dec 2026) — see
+     * `Casino::getSlugOptions()`, which has used `doNotGenerateSlugsOnUpdate()`
+     * since the beginning.
      *
-     * What changed is that the rename now leaves a trail.
-     * {@see OfferSlugRedirectService} writes a 301 from the old
-     * path to the new one on every site the offer appears on, re-points any
-     * redirect that already led to the old path, and removes one that would
-     * shadow the new one. So the address tracks the title — which is what an
-     * editor expects after renaming "2nd Deposit Bonus" to "3rd Deposit
-     * Bonus" — and every link ever shared still arrives.
+     * The address is still movable, but only ON PURPOSE: type a new one in the
+     * admin's Link field, or clear the field and case 1 rebuilds it from the
+     * current title. Either way the controller still records the 301 through
+     * SlugRedirectService, so a deliberate move keeps old links alive.
      *
      * The service is called by the controller, not from here: a model hook
      * cannot see which sites the offer was on BEFORE the save, and a redirect
@@ -94,19 +92,10 @@ class SpecialOffer extends Model
     protected static function booted(): void
     {
         static::saving(function (self $offer): void {
+            // The ONLY path that writes a slug. A row that already has one keeps
+            // it — renaming the offer, re-pointing it at another casino or any
+            // other edit leaves the public address exactly where it is.
             if (blank($offer->slug)) {
-                $offer->slug = static::generateUniqueSlug(
-                    (string) $offer->title,
-                    $offer->getKey(),
-                    $offer->casinoSlugForSlug(),
-                );
-
-                return;
-            }
-
-            // An explicit slug in this same save is the admin's choice and is
-            // never overwritten by the title.
-            if ($offer->exists && $offer->isDirty('title') && ! $offer->isDirty('slug')) {
                 $offer->slug = static::generateUniqueSlug(
                     (string) $offer->title,
                     $offer->getKey(),

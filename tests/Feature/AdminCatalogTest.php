@@ -79,16 +79,15 @@ class AdminCatalogTest extends TestCase
     }
 
     /**
-     * Renaming an offer MOVES its public URL — and leaves a 301 behind.
+     * Renaming an offer LEAVES ITS URL WHERE IT IS.
      *
-     * This asserted the opposite for a while, because a rename used to relocate
-     * a live page with nothing to catch the old address: every link and indexed
-     * result started 404ing silently. The answer to that was never "freeze the
-     * URL" — an editor who renames "2nd Deposit Bonus (Copy)" to "3rd Deposit
-     * Bonus" reasonably expects the link to say so — it was to write the
-     * redirect. See OfferSlugRedirectService.
+     * This asserted the opposite for a while: the slug was rebuilt from every
+     * new title, with a 301 written behind it. Nothing 404ed, but correcting a
+     * typo in a title silently relocated a live, indexed page — so the owner
+     * chose the casino's behaviour instead (Dec 2026). The address is still
+     * movable on purpose; see the two tests below.
      */
-    public function test_renaming_an_offer_moves_its_url_and_leaves_a_redirect(): void
+    public function test_renaming_an_offer_leaves_its_url_where_it_is(): void
     {
         $this->actingAsAdmin();
         [$site] = $this->siteWithKey();
@@ -108,27 +107,21 @@ class AdminCatalogTest extends TestCase
 
         $this->putJson("/api/v1/admin/special-offers/{$id}", ['title' => '3rd Deposit Bonus'])
             ->assertOk()
-            ->assertJsonPath('data.title', '3rd Deposit Bonus');
+            ->assertJsonPath('data.title', '3rd Deposit Bonus')
+            ->assertJsonPath('data.slug', $original);
 
-        $moved = SpecialOffer::find($id)->slug;
-        $this->assertSame("{$casino->slug}-3rd-deposit-bonus", $moved, 'the link must carry the new title');
-
-        // And the address it used to answer to still goes somewhere.
-        $this->assertDatabaseHas('redirects', [
-            'site_id'          => $site->id,
-            'source_path'      => "/special-offers/{$original}",
-            'destination_path' => "/special-offers/{$moved}",
-            'status_code'      => 301,
-            'active'           => true,
-        ]);
+        $this->assertSame($original, SpecialOffer::find($id)->slug, 'a rename must not move the link');
+        // Nothing moved, so there is nothing to redirect.
+        $this->assertSame(0, \App\Models\Redirect::query()->count());
     }
 
-    public function test_a_second_rename_repoints_the_first_redirect(): void
+    public function test_a_second_move_repoints_the_first_redirect(): void
     {
         /*
-         * A → B, then B → C. Without re-pointing, the oldest links still
-         * redirect to B, which no longer exists: one hop to a 404, and the
-         * failure only appears the second time an offer is renamed.
+         * A → B, then B → C, each one an address the admin typed. Without
+         * re-pointing, the oldest links still redirect to B, which no longer
+         * exists: one hop to a 404, and the failure only appears the second
+         * time an offer is moved.
          */
         $this->actingAsAdmin();
         [$site] = $this->siteWithKey();
@@ -143,11 +136,13 @@ class AdminCatalogTest extends TestCase
 
         $first = SpecialOffer::find($id)->slug;
 
-        $this->putJson("/api/v1/admin/special-offers/{$id}", ['title' => 'Second Name'])->assertOk();
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['slug' => 'second-address'])->assertOk();
         $second = SpecialOffer::find($id)->slug;
 
-        $this->putJson("/api/v1/admin/special-offers/{$id}", ['title' => 'Third Name'])->assertOk();
+        $this->putJson("/api/v1/admin/special-offers/{$id}", ['slug' => 'third-address'])->assertOk();
         $third = SpecialOffer::find($id)->slug;
+
+        $this->assertSame('third-address', $third);
 
         $this->assertDatabaseHas('redirects', [
             'site_id'          => $site->id,
@@ -234,15 +229,16 @@ class AdminCatalogTest extends TestCase
     }
 
     /**
-     * The scenario this behaviour exists for, start to finish.
+     * The scenario the escape hatch exists for, start to finish.
      *
      * Duplicate "2nd Deposit Bonus" → " (Copy)" is stripped from the address,
-     * so the copy collides with its original and takes `-2`. Rename it to
-     * "3rd Deposit Bonus" and the address follows, with a 301 left behind on
-     * every site it appears on. No second step, no clearing a field: the link
-     * says what the bonus is called, and never says "copy".
+     * so the copy collides with its original and takes `-2`. Rename the copy
+     * and the link does NOT follow — it still reads `…-2`, which is correct
+     * until someone decides otherwise. Clearing the Link field is that
+     * decision: the address is rebuilt from the new title, with a 301 left
+     * behind on every site it appears on.
      */
-    public function test_a_renamed_duplicate_gets_a_link_that_matches_its_title(): void
+    public function test_clearing_the_link_gives_a_renamed_duplicate_a_matching_address(): void
     {
         $this->actingAsAdmin();
         [$site] = $this->siteWithKey();
@@ -261,17 +257,95 @@ class AdminCatalogTest extends TestCase
         $copySlug = SpecialOffer::find($copyId)->slug;
         $this->assertSame("{$casino->slug}-2nd-deposit-bonus-2", $copySlug);
 
+        // The rename alone leaves the address alone.
         $this->putJson("/api/v1/admin/special-offers/{$copyId}", ['title' => '3rd Deposit Bonus'])->assertOk();
+        $this->assertSame($copySlug, SpecialOffer::find($copyId)->slug);
+
+        // Emptying the Link field is what moves it — the admin's "From title".
+        $this->putJson("/api/v1/admin/special-offers/{$copyId}", ['slug' => ''])->assertOk();
 
         $this->assertSame(
             "{$casino->slug}-3rd-deposit-bonus",
             SpecialOffer::find($copyId)->slug,
-            'the copy wording must not survive in the URL',
+            'clearing the link must rebuild it from the current title',
         );
 
         $this->assertDatabaseHas('redirects', [
             'site_id'     => $site->id,
             'source_path' => "/special-offers/{$copySlug}",
+        ]);
+    }
+
+    /**
+     * A CASINO's address is set by hand too — and the old one keeps working.
+     *
+     * Every address built from the slug moves at once: the detail page, the
+     * bonuses page and the `/go` click-out an email's button carries. One rule
+     * per path per attached site, because the front end matches a redirect on
+     * the whole path and knows nothing about prefixes (see src/proxy.ts).
+     */
+    public function test_changing_a_casino_slug_leaves_a_redirect_for_every_address_it_had(): void
+    {
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+        $casino = Casino::factory()->create(['slug' => 'old-brand']);
+        $casino->sites()->attach($site->id, ['active' => true, 'affiliate_url' => 'https://example.com/go']);
+
+        $this->putJson("/api/v1/admin/casinos/{$casino->id}", ['slug' => 'new-brand'])
+            ->assertOk()
+            ->assertJsonPath('data.slug', 'new-brand');
+
+        foreach (['/casinos/old-brand', '/casinos/old-brand/bonuses', '/go/old-brand'] as $from) {
+            $this->assertDatabaseHas('redirects', [
+                'site_id'          => $site->id,
+                'source_path'      => $from,
+                'destination_path' => str_replace('old-brand', 'new-brand', $from),
+                'status_code'      => 301,
+                'active'           => true,
+            ]);
+        }
+    }
+
+    public function test_renaming_a_casino_moves_nothing_and_writes_no_redirect(): void
+    {
+        // The slug is admin-owned: a new name is a new name, not a new URL.
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+        $casino = Casino::factory()->create(['name' => 'Old Brand', 'slug' => 'old-brand']);
+        $casino->sites()->attach($site->id, ['active' => true, 'affiliate_url' => 'https://example.com/go']);
+
+        $this->putJson("/api/v1/admin/casinos/{$casino->id}", ['name' => 'Brand New Name'])
+            ->assertOk()
+            ->assertJsonPath('data.slug', 'old-brand');
+
+        $this->assertSame(0, \App\Models\Redirect::query()->count(), 'no move, no redirect');
+    }
+
+    public function test_a_second_casino_move_repoints_the_first_redirect(): void
+    {
+        // A → B → C: the oldest links must land on C, not on a B that is gone.
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey();
+        $casino = Casino::factory()->create(['slug' => 'first-brand']);
+        $casino->sites()->attach($site->id, ['active' => true, 'affiliate_url' => 'https://example.com/go']);
+
+        $this->putJson("/api/v1/admin/casinos/{$casino->id}", ['slug' => 'second-brand'])->assertOk();
+        $this->putJson("/api/v1/admin/casinos/{$casino->id}", ['slug' => 'third-brand'])->assertOk();
+
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $site->id,
+            'source_path'      => '/casinos/first-brand',
+            'destination_path' => '/casinos/third-brand',
+        ]);
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $site->id,
+            'source_path'      => '/go/second-brand',
+            'destination_path' => '/go/third-brand',
+        ]);
+        // Nothing redirects away from the address the casino now occupies.
+        $this->assertDatabaseMissing('redirects', [
+            'site_id'     => $site->id,
+            'source_path' => '/casinos/third-brand',
         ]);
     }
 

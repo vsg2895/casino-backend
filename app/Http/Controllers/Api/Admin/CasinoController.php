@@ -11,6 +11,7 @@ use App\Http\Requests\Admin\UpdateCasinoRequest;
 use App\Http\Resources\{CasinoCollection, CasinoResource};
 use App\Models\Casino;
 use App\Services\Search\SearchIndexer;
+use App\Services\SlugRedirectService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -103,14 +104,38 @@ class CasinoController extends Controller
         return new CasinoResource($casino->load(['categories', 'countries', 'sites', 'specialOffers.bonusCategory']));
     }
 
-    public function update(UpdateCasinoRequest $request, Casino $casino): CasinoResource
-    {
+    public function update(
+        UpdateCasinoRequest $request,
+        Casino $casino,
+        SlugRedirectService $redirects,
+    ): CasinoResource {
         $data = $request->validated();
         $categoryIds = $data['category_ids'] ?? null;
         $countryIds = $data['country_ids'] ?? null;
         unset($data['category_ids'], $data['country_ids']);
 
+        /*
+         * Captured BEFORE the write.
+         *
+         * A casino's slug never moves on its own — renaming the casino leaves
+         * it alone (Casino::getSlugOptions()). It moves only when an admin
+         * types a new one, and then every address built from the old one stops
+         * resolving at once: the detail page, its bonuses page and the /go
+         * click-out, on every site the casino is attached to. Links in email
+         * already delivered cannot be corrected, so the old paths are kept
+         * alive with a 301 instead.
+         */
+        $previousSlug = (string) $casino->slug;
+        $previousSiteIds = $casino->sites()->pluck('sites.id')->map(static fn ($id): int => (int) $id)->all();
+
         $casino->update($data);
+
+        $redirects->record(
+            SlugRedirectService::CASINO_PATHS,
+            $previousSlug,
+            (string) $casino->slug,
+            [...$previousSiteIds, ...$casino->sites()->pluck('sites.id')->map(static fn ($id): int => (int) $id)->all()],
+        );
 
         if ($categoryIds !== null) {
             $casino->categories()->sync($categoryIds);

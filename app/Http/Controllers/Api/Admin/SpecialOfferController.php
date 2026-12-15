@@ -12,7 +12,7 @@ use App\Http\Requests\Admin\UpdateSpecialOfferRequest;
 use App\Http\Resources\SpecialOfferResource;
 use App\Jobs\InvalidateCasinoCache;
 use App\Models\SpecialOffer;
-use App\Services\OfferSlugRedirectService;
+use App\Services\SlugRedirectService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
@@ -104,10 +104,10 @@ class SpecialOfferController extends Controller
     public function update(
         UpdateSpecialOfferRequest $request,
         SpecialOffer $specialOffer,
-        OfferSlugRedirectService $redirects,
+        SlugRedirectService $redirects,
     ): SpecialOfferResource {
         // Captured BEFORE the write. The slug can move — an editor may set a new
-        // one, or clear the field to have it regenerated from the title — and the
+        // one, or clear the field to have it rebuilt from the title — and the
         // casino may be reassigned, so after update() the old detail-page tag and
         // the previous casino's sites are unreachable, and the pages they back
         // would keep serving the stale offer for the rest of the ISR window.
@@ -117,18 +117,19 @@ class SpecialOfferController extends Controller
         $specialOffer->update($request->validated());
 
         /*
-         * The address may have moved — the slug follows the title, and the
-         * admin can also set one by hand. Either way the OLD path has to keep
-         * working: links live in inboxes, chats and search results, and a
-         * rename must not turn them into 404s.
+         * The address may have moved — the admin sets it by hand, or clears the
+         * field to have one rebuilt from the title. Either way the OLD path has
+         * to keep working: links live in inboxes, chats and search results, and
+         * an email already delivered cannot be corrected.
          *
          * Both sets of sites are passed: a save can re-attach the offer's
          * casino, and the rule belongs on the sites that could have served the
          * old URL as well as the ones that will serve the new one.
          */
         $redirects->record(
-            $specialOffer,
+            SlugRedirectService::OFFER_PATHS,
             $previousSlug,
+            (string) $specialOffer->slug,
             [...$previousSiteIds, ...$this->siteIdsFor($specialOffer)],
         );
 
