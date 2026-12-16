@@ -11,6 +11,7 @@ use App\Http\Resources\BonusCategoryResource;
 use App\Jobs\RevalidateNextJsSites;
 use App\Models\BonusCategory;
 use App\Models\Site;
+use App\Services\SlugRedirectService;
 use App\Support\SiteCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -54,9 +55,33 @@ class BonusCategoryController extends Controller
         return (new BonusCategoryResource($category))->response()->setStatusCode(Response::HTTP_CREATED);
     }
 
-    public function update(UpdateBonusCategoryRequest $request, BonusCategory $bonusCategory): JsonResponse
-    {
+    /**
+     * The slug can move here, and only here — so this is where the old address
+     * is kept alive.
+     *
+     * Read BEFORE the save, because `update()` overwrites it in place: an empty
+     * slug in the payload is the "rebuild it from the name" gesture and the
+     * model mints a new one during the save, so by the time this method
+     * returns the previous address exists nowhere but in this variable.
+     *
+     * Rules go to every site publishing the Bonus area, which is the whole set
+     * of domains the old `/bonuses/<slug>` could have been reached on.
+     */
+    public function update(
+        UpdateBonusCategoryRequest $request,
+        BonusCategory $bonusCategory,
+        SlugRedirectService $redirects,
+    ): JsonResponse {
+        $previousSlug = (string) $bonusCategory->slug;
+
         $bonusCategory->update($request->validated());
+
+        $redirects->record(
+            SlugRedirectService::BONUS_CATEGORY_PATHS,
+            $previousSlug,
+            (string) $bonusCategory->slug,
+            $this->bonusSiteIds(),
+        );
 
         $this->refresh();
 
@@ -97,7 +122,7 @@ class BonusCategoryController extends Controller
      */
     private function refresh(): void
     {
-        $siteIds = Site::query()->where('bonus_enabled', true)->pluck('id')->all();
+        $siteIds = $this->bonusSiteIds();
 
         foreach ($siteIds as $siteId) {
             SiteCache::flushSite($siteId);
@@ -106,5 +131,18 @@ class BonusCategoryController extends Controller
         if ($siteIds !== []) {
             RevalidateNextJsSites::dispatch(['bonus', 'special-offers'], $siteIds);
         }
+    }
+
+    /**
+     * The sites a bonus category is visible on: every one with the Bonus area
+     * switched on. @return list<int>
+     */
+    private function bonusSiteIds(): array
+    {
+        return Site::query()
+            ->where('bonus_enabled', true)
+            ->pluck('id')
+            ->map(static fn ($id): int => (int) $id)
+            ->all();
     }
 }

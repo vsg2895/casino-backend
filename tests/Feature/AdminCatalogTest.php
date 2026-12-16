@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\BonusCategory;
 use App\Models\Casino;
 use App\Models\Category;
 use App\Models\Newsletter;
@@ -716,5 +717,131 @@ class AdminCatalogTest extends TestCase
 
         $this->assertDatabaseMissing('newsletters', ['id' => $a->id]);
         $this->assertDatabaseMissing('newsletters', ['id' => $b->id]);
+    }
+
+    // ── Bonus categories: the link is the admin's ─────────────────────────
+
+    public function test_a_new_bonus_category_mints_its_link_from_its_name(): void
+    {
+        $this->actingAsAdmin();
+
+        $this->postJson('/api/v1/admin/bonus-categories', ['name' => 'No Deposit Offers'])
+            ->assertCreated()
+            ->assertJsonPath('data.slug', 'no-deposit-offers');
+    }
+
+    public function test_a_hand_typed_bonus_category_link_keeps_its_underscores(): void
+    {
+        // An address an editor types is a decision. Rewriting its separators
+        // silently undoes it — the bug this whole contract exists to prevent.
+        $this->actingAsAdmin();
+
+        $this->postJson('/api/v1/admin/bonus-categories', [
+            'name' => 'No Deposit Offers',
+            'slug' => 'no_deposit_offers',
+        ])->assertCreated()->assertJsonPath('data.slug', 'no_deposit_offers');
+    }
+
+    public function test_a_typed_bonus_category_link_is_still_made_url_safe(): void
+    {
+        $this->actingAsAdmin();
+        $category = BonusCategory::create(['name' => 'Cashback']);
+
+        $this->putJson("/api/v1/admin/bonus-categories/{$category->id}", ['slug' => '  25% Cashback & More  '])
+            ->assertOk()
+            ->assertJsonPath('data.slug', '25-percent-cashback-and-more');
+    }
+
+    public function test_renaming_a_bonus_category_leaves_its_link_where_it_is(): void
+    {
+        // A rename is a rename, not a new address: /bonuses/<slug> is indexed,
+        // in every site's Bonus menu and in sent email.
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey(['bonus_enabled' => true]);
+        $category = BonusCategory::create(['name' => 'No Deposit Offers']);
+
+        $this->putJson("/api/v1/admin/bonus-categories/{$category->id}", ['name' => 'Completely Different'])
+            ->assertOk()
+            ->assertJsonPath('data.slug', 'no-deposit-offers');
+
+        $this->assertSame(0, \App\Models\Redirect::query()->count(), 'no move, no redirect');
+        $this->assertNotNull($site);
+    }
+
+    public function test_changing_a_bonus_category_link_leaves_a_301_on_every_bonus_site(): void
+    {
+        $this->actingAsAdmin();
+        [$onSite] = $this->siteWithKey(['bonus_enabled' => true]);
+        [$offSite] = $this->siteWithKey(['bonus_enabled' => false]);
+        $category = BonusCategory::create(['name' => 'Cashback']);
+
+        $this->putJson("/api/v1/admin/bonus-categories/{$category->id}", ['slug' => 'money_back'])
+            ->assertOk()
+            ->assertJsonPath('data.slug', 'money_back');
+
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $onSite->id,
+            'source_path'      => '/bonuses/cashback',
+            'destination_path' => '/bonuses/money_back',
+            'status_code'      => 301,
+            'active'           => true,
+        ]);
+
+        // A site that does not publish the Bonus area never served the old
+        // address, so it gets no rule.
+        $this->assertDatabaseMissing('redirects', ['site_id' => $offSite->id]);
+    }
+
+    public function test_a_second_bonus_category_move_repoints_the_first_redirect(): void
+    {
+        // A → B → C: the oldest links must land on C, not on a B that is gone.
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey(['bonus_enabled' => true]);
+        $category = BonusCategory::create(['name' => 'Cashback']);
+
+        $this->putJson("/api/v1/admin/bonus-categories/{$category->id}", ['slug' => 'money-back'])->assertOk();
+        $this->putJson("/api/v1/admin/bonus-categories/{$category->id}", ['slug' => 'cash-back'])->assertOk();
+
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $site->id,
+            'source_path'      => '/bonuses/cashback',
+            'destination_path' => '/bonuses/cash-back',
+        ]);
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $site->id,
+            'source_path'      => '/bonuses/money-back',
+            'destination_path' => '/bonuses/cash-back',
+        ]);
+    }
+
+    public function test_clearing_a_bonus_category_link_rebuilds_it_from_the_name(): void
+    {
+        // What the admin's "Build the link from the name" checkbox posts.
+        $this->actingAsAdmin();
+        [$site] = $this->siteWithKey(['bonus_enabled' => true]);
+        $category = BonusCategory::create(['name' => 'Cashback', 'slug' => 'something_typed']);
+
+        $this->putJson("/api/v1/admin/bonus-categories/{$category->id}", [
+            'name' => 'Weekly Cashback',
+            'slug' => '',
+        ])->assertOk()->assertJsonPath('data.slug', 'weekly-cashback');
+
+        $this->assertDatabaseHas('redirects', [
+            'site_id'          => $site->id,
+            'source_path'      => '/bonuses/something_typed',
+            'destination_path' => '/bonuses/weekly-cashback',
+            'status_code'      => 301,
+        ]);
+    }
+
+    public function test_two_bonus_categories_cannot_share_a_link(): void
+    {
+        $this->actingAsAdmin();
+        BonusCategory::create(['name' => 'Cashback']);
+        $other = BonusCategory::create(['name' => 'Free Spins']);
+
+        $this->putJson("/api/v1/admin/bonus-categories/{$other->id}", ['slug' => 'cashback'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('slug');
     }
 }

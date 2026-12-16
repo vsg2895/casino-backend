@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Jobs\RevalidateNextJsSites;
+use App\Models\BonusCategory;
 use App\Models\Casino;
 use App\Models\Redirect;
 use App\Models\SpecialOffer;
@@ -13,9 +14,10 @@ use App\Support\SiteCache;
 /**
  * Keeps an OLD public address working after a slug moves.
  *
- * Neither a casino's slug nor an offer's follows its title: both are minted
- * once and then owned by the admin (see {@see Casino::getSlugOptions()} and
- * {@see SpecialOffer::booted()}). So a slug only ever moves because someone
+ * No slug here follows its title: a casino's, an offer's and a bonus
+ * category's are each minted once and then owned by the admin (see
+ * {@see Casino::getSlugOptions()}, {@see SpecialOffer::booted()} and
+ * {@see BonusCategory::booted()}). So a slug only ever moves because someone
  * typed a new one — and that is exactly when this matters, because every URL
  * already shared, indexed, or SENT IN AN EMAIL points at an address that stops
  * resolving the moment it changes. An email cannot be edited after it is in
@@ -63,6 +65,17 @@ final class SlugRedirectService
      * @var list<string>
      */
     public const array CASINO_PATHS = ['/casinos/{slug}', '/casinos/{slug}/bonuses', '/go/{slug}'];
+
+    /**
+     * Public paths a BONUS CATEGORY's slug appears in, on every site that
+     * publishes the Bonus area.
+     *
+     * One page, paginated with `?page=`. Only the path is matched, so the one
+     * rule covers every page of the listing.
+     *
+     * @var list<string>
+     */
+    public const array BONUS_CATEGORY_PATHS = ['/bonuses/{slug}'];
 
     /**
      * Record a slug change. Returns the number of sites rules were written for.

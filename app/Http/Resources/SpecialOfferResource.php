@@ -30,9 +30,11 @@ class SpecialOfferResource extends JsonResource
              * action from the type they are filed under, and an id cannot
              * express that rule: ids differ between a developer's database and
              * production, so a hardcoded one would silently pick the wrong
-             * category — or none — on deploy. The slug is generated once and
-             * never regenerated (BonusCategory::getSlugOptions), so it is the
-             * stable name for the type even after an editor renames it.
+             * category — or none — on deploy. The slug is minted once and then
+             * owned by the admin (BonusCategory::booted), so it is the stable
+             * name for the type even after an editor renames it — and when an
+             * editor does move it deliberately, the sites read the new value
+             * from this same payload.
              *
              * Resolved through the relationship rather than a join so an offer
              * with no type simply returns null.

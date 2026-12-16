@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Services\SlugRedirectService;
+use App\Support\TypedSlug;
 use Database\Factories\SpecialOfferFactory;
 use Illuminate\Database\Eloquent\Relations\{HasMany, BelongsTo};
 use Illuminate\Database\Eloquent\{Model, Builder, SoftDeletes};
@@ -225,15 +226,10 @@ class SpecialOffer extends Model
      */
     public static function normaliseTypedSlug(string $slug): string
     {
-        return Str::of($slug)
-            ->lower()
-            // Before ascii(), which would drop both characters silently.
-            ->replace('%', ' percent ')
-            ->replace('&', ' and ')
-            ->ascii()
-            ->replaceMatches('/[^a-z0-9_-]+/', '-')
-            ->trim('-_')
-            ->value();
+        // One copy of the rule, in App\Support\TypedSlug, because a casino, an
+        // offer and a bonus category all let an editor write their own address
+        // and must treat what is typed identically.
+        return TypedSlug::normalise($slug);
     }
 
     /**

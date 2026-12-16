@@ -6,8 +6,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\{Model, Builder};
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Spatie\Sluggable\HasSlug;
-use Spatie\Sluggable\SlugOptions;
+use Illuminate\Support\Str;
 
 /**
  * A kind of bonus — "Special Offers", "No Deposit", "Free Spins".
@@ -23,10 +22,11 @@ use Spatie\Sluggable\SlugOptions;
  */
 class BonusCategory extends Model
 {
-    use HasSlug;
-
     protected $fillable = [
         'name',
+        // The public address, editable on purpose — see booted(). Fillable so
+        // the admin can write one by hand; blank means "build it for me".
+        'slug',
         'description',
         // Path on the public disk to the type's SVG icon — the chip artwork.
         // Same column shape and same resolver as `categories.logo_path`.
@@ -44,16 +44,75 @@ class BonusCategory extends Model
     }
 
     /**
-     * The slug is in the public URL and in every cache key, so it is generated
-     * once and never regenerated — renaming a category is a rename, not a new
-     * address.
+     * The one place a slug is ever written.
+     *
+     * The address is MINTED ONCE and then owned by the admin. A row that
+     * already has a slug keeps it: renaming the category, reordering it or any
+     * other edit leaves the public address exactly where it is, because
+     * `/bonuses/<slug>` is indexed, linked and sitting in sent email, and a
+     * rename is a rename rather than a new address.
+     *
+     * Sending the column EMPTY is therefore the documented "rebuild it from the
+     * name" gesture, and the only way an address moves by itself. Typing a new
+     * one in the admin is the other way; both leave a 301 behind
+     * ({@see \App\Services\SlugRedirectService}).
+     *
+     * This replaced spatie/laravel-sluggable's HasSlug + doNotGenerateSlugsOnUpdate,
+     * which froze the slug but gave no way to rebuild one that had been cleared.
+     * Two generators for one column — the trait's and ours — would be two rules
+     * to keep in step, so there is now exactly one, and it is the same shape
+     * {@see \App\Models\SpecialOffer::booted()} uses.
      */
-    public function getSlugOptions(): SlugOptions
+    protected static function booted(): void
     {
-        return SlugOptions::create()
-            ->generateSlugsFrom('name')
-            ->saveSlugsTo('slug')
-            ->doNotGenerateSlugsOnUpdate();
+        static::saving(function (self $category): void {
+            if (blank($category->slug)) {
+                $category->slug = static::generateUniqueSlug((string) $category->name, $category->getKey());
+            }
+        });
+    }
+
+    /**
+     * Name → a hyphenated, a-z0-9 slug, unique across the table.
+     *
+     * Hyphens throughout, matching what spatie generated before it and what
+     * every other generated address here uses: Google reads a hyphen as a word
+     * separator and an underscore as a joiner. A numeric suffix is added ONLY
+     * on a real collision, so a unique name keeps a clean address.
+     *
+     * `$ignoreId` excludes the row being saved, so re-saving a category does
+     * not bump its own slug to `-2`.
+     */
+    public static function generateUniqueSlug(string $name, int|string|null $ignoreId = null): string
+    {
+        $base = Str::of($name)
+            ->lower()
+            // Before ascii(), which would drop both characters silently.
+            ->replace('%', ' percent ')
+            ->replace('&', ' and ')
+            ->ascii()
+            ->replaceMatches('/[^a-z0-9]+/', '-')
+            ->trim('-')
+            ->value();
+
+        if ($base === '') {
+            $base = 'bonus';
+        }
+
+        $slug = $base;
+        $suffix = 1;
+
+        while (
+            static::query()
+                ->where('slug', $slug)
+                ->when($ignoreId !== null, fn (Builder $q) => $q->whereKeyNot($ignoreId))
+                ->exists()
+        ) {
+            $suffix++;
+            $slug = $base.'-'.$suffix;
+        }
+
+        return $slug;
     }
 
     public function specialOffers(): HasMany
