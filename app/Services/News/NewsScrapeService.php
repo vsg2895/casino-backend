@@ -142,9 +142,11 @@ class NewsScrapeService
      * the window never walks further back than it was asked for. That is why
      * there is no "once per day" guard here any more.
      *
-     * Never touched: the rows this run created, and posts with no date (a
-     * hand-written draft has nothing to age by). `$days` is floored at 1, so
-     * the last day of news can never be deleted.
+     * Never touched: the rows this run created, posts with no date (a
+     * hand-written draft has nothing to age by), and anything an editor marked
+     * KEEP FOREVER — the one way to hold a post on the site past the window,
+     * since this deletion is permanent and leaves a 410 behind it. `$days` is
+     * floored at 1, so the last day of news can never be deleted.
      *
      * @param  list<int>  $createdIds
      * @return list<string>
@@ -159,6 +161,8 @@ class NewsScrapeService
             ->whereNotIn('id', $createdIds)
             ->whereNotNull('published_at')
             ->where('published_at', '<', $cutoff)
+            // Pinned posts are out of the window entirely — see Article::isKeptForever().
+            ->deletableByAutomation()
             ->orderBy('id')
             ->pluck('id')
             ->all();

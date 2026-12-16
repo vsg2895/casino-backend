@@ -16,7 +16,11 @@ use Illuminate\Support\Facades\DB;
  *
  * Every path that deletes a news post goes through here — the admin's Delete
  * button, `news:delete-old` and news:scrape's (optional) daily pruning — so
- * each one leaves the site in the same state:
+ * each one leaves the site in the same state.
+ *
+ * A post an editor marked KEEP FOREVER is SKIPPED by all of them, and the
+ * returned slug list says so by omission: a caller that reports "N deleted"
+ * from the count of that list reports what actually went. For the rest:
  *
  *  - the row is deleted FOR GOOD (force delete). What SEO and the scraper
  *    still need is kept in a tombstone (DeletedNewsSlug): the slug, so the
@@ -52,6 +56,16 @@ final class NewsRemovalService
         foreach ($posts as $post) {
             // Never another site's post or a guide, whatever the caller passed.
             if ($post->site_id !== $site->id || ! $post->isNews()) {
+                continue;
+            }
+
+            // KEEP FOREVER wins over every caller. Filtered HERE, before the
+            // tombstone: the row and its 410 record have to be written or
+            // skipped together, and a tombstone for a post that is still live
+            // would make its own URL answer Gone while the page still exists.
+            // Article::deleting vetoes it a second time for anything that does
+            // not come through this service.
+            if ($post->isKeptForever()) {
                 continue;
             }
 
@@ -92,6 +106,7 @@ final class NewsRemovalService
         Article::onlyTrashed()
             ->where('site_id', $site->id)
             ->ofType(Article::TYPE_NEWS)
+            ->deletableByAutomation()
             ->chunkById(200, function ($posts) use ($site, &$slugs): void {
                 $slugs = [...$slugs, ...$this->remove($site, $posts, refresh: false)];
             });

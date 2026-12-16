@@ -53,6 +53,10 @@ class ArticleResource extends JsonResource
             'active'   => (bool) $this->active,
             'featured' => (bool) $this->featured,
             'to_be_most_popular' => (bool) $this->to_be_most_popular,
+            // Pinned against every automatic deletion. Read through the model
+            // so it is false, not an error, between the deploy and the
+            // 2026_12_22 migration; the public pages ignore it.
+            'keep_forever'       => $this->resource instanceof Article && $this->resource->isKeptForever(),
             'meta_title'      => $this->meta_title,
             'meta_description' => $this->meta_description,
             'canonical_url'   => $this->canonical_url,

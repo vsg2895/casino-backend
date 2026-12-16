@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Builder;
  * "Unused" is what nobody has invested in:
  *  - older than --older-than days (by publish date, or creation date for a
  *    post never published);
+ *  - not marked KEEP FOREVER, which no deletion of any kind may take;
  *  - not on the home page strip (`featured`) or the Most Popular rail;
  *  - not reviewed: no "Reviewed by" and no Editor's note — unless
  *    --include-reviewed.
@@ -131,7 +132,9 @@ class DeleteOldNews extends Command
      */
     private function purgeTrashed(Site $site, NewsRemovalService $removal): ?int
     {
-        $count = Article::onlyTrashed()->where('site_id', $site->id)->ofType(Article::TYPE_NEWS)->count();
+        $count = Article::onlyTrashed()->where('site_id', $site->id)->ofType(Article::TYPE_NEWS)
+            ->deletableByAutomation()
+            ->count();
 
         if ($count === 0) {
             $this->info("No soft-deleted news on {$site->slug} to purge.");
@@ -165,6 +168,7 @@ class DeleteOldNews extends Command
         return Article::query()
             ->where('site_id', $site->id)
             ->ofType(Article::TYPE_NEWS)
+            ->deletableByAutomation()
             ->where('featured', false)
             ->where('to_be_most_popular', false)
             ->where(static function (Builder $q) use ($cutoff): void {

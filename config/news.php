@@ -81,6 +81,9 @@ return [
      *
      * A run that brings in nothing new deletes nothing, posts with no date are
      * never deleted, and 1 is the smallest window: the last day always stays.
+     * A post an editor marked KEEP FOREVER (`articles.keep_forever`) is exempt
+     * whatever this is set to — that flag is the only way to hold one post on
+     * the site while a window applies to the rest.
      */
     'prune_older_than_days' => (int) env('NEWS_PRUNE_OLDER_THAN_DAYS', 0),
 

@@ -20,6 +20,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Guides for one site.
@@ -231,6 +232,17 @@ class ArticleController extends Controller
     public function destroy(Request $request, Site $site, Article $article, NewsRemovalService $removal): JsonResponse
     {
         $this->assertBelongsTo($site, $article, $this->type($request));
+
+        // KEEP FOREVER refuses the delete OUT LOUD. The removal service would
+        // skip the post and report nothing deleted, and answering that with 204
+        // would tell the screen the post is gone while it is still on the site;
+        // the editor would find out from the listing. 422 puts the reason where
+        // the dialog can show it, and names the toggle that undoes it.
+        if ($article->isKeptForever()) {
+            throw ValidationException::withMessages([
+                'keep_forever' => 'This post is marked "Keep forever". Turn that off first if you really want to delete it — news deletion is permanent and its URL will answer 410 Gone.',
+            ]);
+        }
 
         // A news post goes through the removal service: it also unwraps the
         // links other articles hold to it and refreshes the site, so the

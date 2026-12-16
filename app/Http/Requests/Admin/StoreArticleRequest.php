@@ -59,6 +59,10 @@ class StoreArticleRequest extends FormRequest
             // The news page's "Most Popular" rail. Its own flag, not a
             // synonym for `featured` — see the migration.
             'to_be_most_popular' => ['sometimes', 'boolean'],
+            // The editor's veto on every automatic deletion. News only in
+            // practice — nothing deletes a guide on a schedule — but accepted on
+            // both so the one form does not need two shapes.
+            'keep_forever'       => ['sometimes', 'boolean'],
             'noindex'         => ['sometimes', 'boolean'],
             // Byline: authors of THIS site only.
             'author_id'        => ['nullable', 'integer', Rule::exists('authors', 'id')->where('site_id', $this->route('site')?->id)],

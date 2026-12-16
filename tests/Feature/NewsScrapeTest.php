@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Models\Article;
 use App\Models\Site;
 use App\Services\News\NewsFeedParser;
+use App\Services\News\NewsRemovalService;
 use App\Services\News\NewsScrapeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -397,6 +398,55 @@ class NewsScrapeTest extends TestCase
         $this->assertNotNull(Article::where('slug', 'sep20')->first());
         Storage::disk('public')->assertExists('news/sep20.svg');
         $this->assertSame(1 + 3, Article::count());
+    }
+
+    /**
+     * KEEP FOREVER is the editor's veto on the window.
+     *
+     * The window cannot tell a post that took a rewrite, a reviewer and a
+     * hand-picked cover from a filler item nobody touched, and the deletion is
+     * permanent — the row, the cover and a 410 on its URL. So a pinned post
+     * stays whatever its date is, while its unpinned neighbour from the very
+     * same day goes: the flag, not the day, is what decides.
+     */
+    public function test_a_post_marked_keep_forever_survives_the_window(): void
+    {
+        $this->travelTo(Carbon::parse('2026-09-23 12:00:00'));
+        config(['news.prune_older_than_days' => 3]);
+        $pinned = $this->oldNews('sep11-pinned', '2026-09-11 08:00:00');
+        $pinned->forceFill(['keep_forever' => true])->save();
+        // Same day, not pinned — the control.
+        $this->oldNews('sep11-doomed', '2026-09-11 09:00:00');
+        $this->fakeFeed();
+
+        $totals = app(NewsScrapeService::class)->run();
+
+        $this->assertSame(1, $totals['pruned'], 'only the unpinned post goes');
+        $this->assertNull(Article::where('slug', 'sep11-doomed')->first());
+
+        // Row, cover and URL all still there: no tombstone was written for it,
+        // so nothing answers 410 for a post that is still on the site.
+        $this->assertNotNull(Article::where('slug', 'sep11-pinned')->first());
+        Storage::disk('public')->assertExists('news/sep11-pinned.svg');
+        $this->assertDatabaseMissing('deleted_news_slugs', ['slug' => 'sep11-pinned']);
+    }
+
+    /** Pinned means pinned for every path, including a delete asked for by name. */
+    public function test_a_post_marked_keep_forever_cannot_be_deleted_at_all(): void
+    {
+        $pinned = $this->oldNews('pinned', '2026-09-11 08:00:00');
+        $pinned->forceFill(['keep_forever' => true])->save();
+
+        $removed = app(NewsRemovalService::class)->remove($this->site, [$pinned->fresh()]);
+
+        $this->assertSame([], $removed);
+        $this->assertNotNull(Article::where('slug', 'pinned')->first());
+
+        // The model itself refuses, so a path that skips the service cannot
+        // empty it off the site either — soft delete and force delete alike.
+        $this->assertFalse($pinned->fresh()->delete());
+        $this->assertFalse($pinned->fresh()->forceDelete());
+        $this->assertNotNull(Article::where('slug', 'pinned')->first());
     }
 
     /**

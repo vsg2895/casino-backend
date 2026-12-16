@@ -98,6 +98,9 @@ class Article extends Model
         'active',
         'featured',
         'to_be_most_popular',
+        // The editor's veto on every automatic deletion — see the 2026_12_22
+        // migration and NewsRemovalService.
+        'keep_forever',
         'meta_title',
         'meta_description',
         'canonical_url',
@@ -116,6 +119,7 @@ class Article extends Model
             'active'       => 'boolean',
             'featured'     => 'boolean',
             'to_be_most_popular' => 'boolean',
+            'keep_forever'       => 'boolean',
             'most_popular_at'    => 'datetime',
             'read_minutes' => 'integer',
             'last_reviewed_at' => 'datetime',
@@ -161,6 +165,22 @@ class Article extends Model
             $article->stampPublishDateOnGoingLive();
             $article->stampMostPopularPick();
             $article->stampContentUpdate();
+        });
+
+        // LAST LINE OF DEFENCE for a pinned news post. Every deletion the
+        // application performs today is filtered earlier — NewsRemovalService
+        // skips a kept post before it writes the 410 tombstone, and the admin's
+        // Delete button refuses it with a message — so this veto is what covers
+        // a path that does not exist yet. It halts BOTH kinds of delete, soft
+        // and forced, because "keep forever" that a soft delete can empty off
+        // the site is not keeping anything.
+        //
+        // Returning false halts the delete without an exception, so nothing
+        // half-applies: callers see `false` from delete()/forceDelete(), and in
+        // the one place a tombstone is written it is written inside the same
+        // transaction and rolls back with it.
+        static::deleting(function (self $article): bool {
+            return ! $article->isKeptForever();
         });
 
         // Deleting an article deletes its cover file — see deleteCoverFile().
@@ -369,6 +389,45 @@ class Article extends Model
     public function isNews(): bool
     {
         return $this->type === self::TYPE_NEWS;
+    }
+
+    /**
+     * Pinned by an editor: nothing deletes this post, automatically or by hand.
+     *
+     * NEWS ONLY. Nothing deletes a guide on a schedule, so the flag has nothing
+     * to protect there, and reading it as a veto on guides would quietly make
+     * the guides screen's Delete button fail on any row that happened to carry
+     * it.
+     *
+     * Guarded on the column: this is read on the public article path, which must
+     * keep answering between the deploy and the migration (see SchemaGuard). An
+     * absent column reads as "not pinned" — the state every row was in before it
+     * existed.
+     */
+    public function isKeptForever(): bool
+    {
+        if (! $this->isNews() || ! SchemaGuard::hasColumn('articles', 'keep_forever')) {
+            return false;
+        }
+
+        return (bool) $this->getAttribute('keep_forever');
+    }
+
+    /**
+     * Only the posts an automatic deletion may actually take.
+     *
+     * Used by the rolling window (NewsScrapeService) and `news:delete-old`. Both
+     * delete by id in chunks, so the flag has to be applied in the QUERY that
+     * picks the ids — a per-row check afterwards would report posts as deleted
+     * that the model then refused.
+     */
+    public function scopeDeletableByAutomation(Builder $query): Builder
+    {
+        if (! SchemaGuard::hasColumn('articles', 'keep_forever')) {
+            return $query;
+        }
+
+        return $query->where('keep_forever', false);
     }
 
     /**
