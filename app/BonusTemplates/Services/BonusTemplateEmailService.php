@@ -99,14 +99,7 @@ final class BonusTemplateEmailService
             return $value;
         };
 
-        // The branding row's own colours, already coalesced against that
-        // feature's design defaults.
-        $colors = [];
-
-        foreach (SitePromotionEmail::COLOR_DEFAULTS as $field => $default) {
-            $value = trim((string) $branding->{$field});
-            $colors[$field] = $value !== '' ? $value : $default;
-        }
+        $colors = $this->paletteFor($template, $branding);
 
         /*
          * The banner. The campaign's own field first — the editor fills it
@@ -131,39 +124,179 @@ final class BonusTemplateEmailService
         $offerUrl = $context['bonus_url'] !== '' ? $context['bonus_url'] : $replace($branding->cta_button_url);
         $heroUrl = $replace($template->hero_url);
 
+        $ctaText = $replace($template->cta_button_text);
+        $topButtonText = $replace($template->top_button_text);
+        $topButtonUrl = $replace($template->top_button_url);
+
+        /*
+         * The copy, resolved block by block.
+         *
+         * `inherit()` is the whole compatibility story: a null column falls
+         * through to the branding site's value and then to the design default,
+         * which is precisely what this service read before any of these fields
+         * existed. A campaign nobody has edited therefore renders exactly as it
+         * did. See the migration's note.
+         */
+        $blocks = [
+            'preheader'         => $replace($template->preheader),
+            'header_brand_text' => $this->inherit($template, $branding, 'header_brand_text', $replace, (string) $site->name),
+            'confirmation_text' => $replace($template->confirmation_text),
+            'eyebrow_text'      => $replace($template->eyebrow_text),
+            'heading'           => $replace($template->heading),
+            'highlight_text'    => $replace($template->highlight_text),
+
+            'hero_image_url' => $hero,
+            'hero_url'       => $heroUrl !== '' ? $heroUrl : $offerUrl,
+
+            // The second button, under the banner. Its link falls back to the
+            // offer for the same reason the hero's does — a button with no
+            // destination is a dead end, not a hidden block.
+            'top_button_text' => $topButtonText,
+            'top_button_url'  => $topButtonUrl !== '' ? $topButtonUrl : $offerUrl,
+
+            // Unchanged precedence: the campaign's own label, else the
+            // branding row's top-button label, which is what it always used.
+            'cta_button_text' => $ctaText !== '' ? $ctaText : $replace($branding->top_button_text),
+            'cta_button_url'  => $replace($template->cta_button_url) !== ''
+                ? $replace($template->cta_button_url)
+                : $offerUrl,
+
+            // Footer identity — inherited from the branding row when the
+            // campaign has not overridden it, exactly as before.
+            'postal_address'          => $this->inherit($template, $branding, 'postal_address', $replace),
+            'contact_email'           => $this->inherit($template, $branding, 'contact_email', $replace),
+            'copyright_text'          => $this->inherit($template, $branding, 'copyright_text', $replace),
+            'reason_text'             => $replace($template->reason_text),
+            'age_disclaimer_text'     => $replace($template->age_disclaimer_text),
+            'email_preferences_label' => $replace($template->email_preferences_label),
+            'email_preferences_url'   => $replace($template->email_preferences_url),
+
+            /*
+             * The rich blocks: escaped, **bold**-converted and newline-kept,
+             * the way every other template here treats operator copy, so a
+             * stray `<script>` typed into the editor cannot ship.
+             */
+            'intro_text'                => self::richToHtml($replace($template->intro_text)),
+            'secondary_text'            => self::richToHtml($replace($template->secondary_text)),
+            'disclaimer_text'           => self::richToHtml($this->inherit($template, $branding, 'disclaimer_text', $replace)),
+            'responsible_notice_text'   => self::richToHtml($replace($template->responsible_notice_text)),
+            'footer_tagline'            => self::richToHtml($replace($template->footer_tagline)),
+            'affiliate_disclosure_text' => self::richToHtml($replace($template->affiliate_disclosure_text)),
+        ];
+
         return new BonusTemplateEmail(
             subjectLine: $replace($template->subject),
             fromName: $replace($template->from_name),
             fromEmail: trim((string) $template->from_email),
             unsubscribeUrl: $unsubscribeUrl,
             colors: $colors,
-            preheader: $replace($template->preheader),
-
-            /*
-             * The message blocks. The two rich ones are escaped and
-             * **bold**-converted the way every other template here treats
-             * operator copy, so a stray `<script>` typed into the editor
-             * cannot ship; the rest are escaped by the view.
-             */
-            eyebrow: $replace($template->eyebrow_text),
-            heading: $replace($template->heading),
-            intro: self::richToHtml($replace($template->intro_text)),
-            secondary: self::richToHtml($replace($template->secondary_text)),
-            highlight: $replace($template->highlight_text),
+            blocks: $blocks,
+            visible: $template->visibleBlocks(),
             offerTerms: self::terms($template, $replace),
-
-            heroImageUrl: $hero,
-            heroUrl: $heroUrl !== '' ? $heroUrl : $offerUrl,
-            ctaText: $replace($template->cta_button_text) !== ''
-                ? $replace($template->cta_button_text)
-                : $replace($branding->top_button_text),
-            ctaUrl: $replace($template->cta_button_url) !== '' ? $replace($template->cta_button_url) : $offerUrl,
-            postalAddress: $replace($branding->postal_address),
-            contactEmail: $replace($branding->contact_email),
-            copyright: $replace($branding->copyright_text),
-            unsubscribeLabel: self::unsubscribeLabel($branding, $context),
+            footerLinks: self::footerLinks($template, $replace),
+            fontSizes: [
+                'intro'  => self::size((int) $template->intro_text_font_size, BonusTemplate::INTRO_TEXT_DEFAULT_SIZE),
+                'button' => self::size((int) $template->button_text_font_size, BonusTemplate::BUTTON_TEXT_DEFAULT_SIZE),
+            ],
+            introBackgroundColor: trim((string) $template->intro_text_background_color) ?: null,
+            unsubscribeLabel: self::unsubscribeLabel($template, $branding, $context),
             oneClickUrl: $oneClickUrl,
         );
+    }
+
+    /**
+     * One block's value: the campaign's own, else the branding site's, else a
+     * supplied last resort.
+     *
+     * THE REASON THIS EXISTS. Before these columns, the footer identity and the
+     * disclaimer were read straight off the branding row and the campaign had
+     * no say. Making them editable must not change what an un-edited campaign
+     * sends — so an empty column here means INHERIT, never "the operator
+     * cleared it". That is also why hiding a block is a separate mechanism
+     * ({@see BonusTemplate::OPTIONAL_BLOCKS}): clearing the text to remove a
+     * line would silently restore the brand's version of it.
+     *
+     * @param  callable(?string): string  $replace
+     */
+    private function inherit(
+        BonusTemplate $template,
+        SitePromotionEmail $branding,
+        string $field,
+        callable $replace,
+        string $fallback = '',
+    ): string {
+        $own = $replace($template->{$field});
+
+        if (trim($own) !== '') {
+            return $own;
+        }
+
+        // Only if the branding table actually has the column: it carries the
+        // older, smaller field set, and reading a missing attribute off an
+        // Eloquent model returns null rather than failing — which would quietly
+        // turn "inherited" into "empty".
+        $inherited = $replace($branding->getAttribute($field));
+
+        return trim($inherited) !== '' ? $inherited : $fallback;
+    }
+
+    /**
+     * The resolved palette: every colour the layout paints with.
+     *
+     * Three sources in order — the campaign's own column, the branding site's
+     * column of the SAME NAME, then a default.
+     *
+     * The five surfaces the branding table does not have (`body_background`,
+     * `header`, and the three footer colours) are defaulted from the palette
+     * the layout ALREADY used for them rather than from the light
+     * after-verification design. That is deliberate and it is what keeps an
+     * un-edited campaign looking identical: the footer was painted with
+     * `background_color`, `muted_text_color` and `accent_color` before these
+     * columns existed, so those are exactly what they fall back to. Seeding
+     * them from a light palette would have flipped every existing dark campaign
+     * to a white card on its next send.
+     *
+     * @return array<string, string>
+     */
+    public function paletteFor(BonusTemplate $template, SitePromotionEmail $branding): array
+    {
+        $base = [];
+
+        foreach (SitePromotionEmail::COLOR_DEFAULTS as $field => $default) {
+            $own = trim((string) $template->{$field});
+
+            if ($own !== '') {
+                $base[$field] = $own;
+
+                continue;
+            }
+
+            $inherited = trim((string) $branding->{$field});
+            $base[$field] = $inherited !== '' ? $inherited : $default;
+        }
+
+        // Surfaces with no column on the branding row: the campaign's own
+        // value, else the colour this layout already painted them with.
+        $derived = [
+            'body_background_color'   => $base['background_color'],
+            'header_color'            => $base['button_color'],
+            'footer_background_color' => $base['background_color'],
+            'footer_text_color'       => $base['muted_text_color'],
+            'footer_link_color'       => $base['accent_color'],
+        ];
+
+        foreach ($derived as $field => $default) {
+            $own = trim((string) $template->{$field});
+            $base[$field] = $own !== '' ? $own : $default;
+        }
+
+        return $base;
+    }
+
+    /** A bounded px size, or the layout's own default when unset. */
+    private static function size(int $value, int $default): int
+    {
+        return $value > 0 ? $value : $default;
     }
 
     /**
@@ -182,8 +315,25 @@ final class BonusTemplateEmailService
      * belongs to the PROMOTION template, whose link is global, so a custom
      * label written for that stream will understate what this one does.
      */
-    private static function unsubscribeLabel(SitePromotionEmail $branding, array $context): string
+    private static function unsubscribeLabel(BonusTemplate $template, SitePromotionEmail $branding, array $context): string
     {
+        /*
+         * The CAMPAIGN'S own label outranks everything, and needs none of the
+         * reasoning below.
+         *
+         * The whole difficulty this method works around is that
+         * `site_promotion_emails.unsubscribe_label` belongs to a different
+         * stream, so a value there cannot be read as a decision about this one.
+         * A label typed into THIS campaign's editor is exactly that decision,
+         * so it is taken at face value — including a bare "Unsubscribe", which
+         * here really does mean the operator chose those words.
+         */
+        $ownLabel = trim((string) $template->unsubscribe_label);
+
+        if ($ownLabel !== '') {
+            return $ownLabel;
+        }
+
         $custom = trim((string) $branding->unsubscribe_label);
         $casino = trim((string) ($context['bonus_title'] ?? ''));
 
@@ -246,6 +396,31 @@ final class BonusTemplateEmailService
         }
 
         return $terms;
+    }
+
+    /**
+     * The footer's navigation row, with placeholders resolved in both halves.
+     *
+     * Same contract as {@see terms()}: an entry missing either half is dropped
+     * rather than rendered as a link with no words or words with no link.
+     *
+     * @param  callable(?string): string  $replace
+     * @return list<array{label: string, url: string}>
+     */
+    private static function footerLinks(BonusTemplate $template, callable $replace): array
+    {
+        $links = [];
+
+        foreach ($template->footer_links ?? [] as $link) {
+            $label = $replace(is_array($link) ? ($link['label'] ?? null) : null);
+            $url = $replace(is_array($link) ? ($link['url'] ?? null) : null);
+
+            if (trim($label) !== '' && trim($url) !== '') {
+                $links[] = ['label' => trim($label), 'url' => trim($url)];
+            }
+        }
+
+        return $links;
     }
 
     /** Escape, then convert the house `**bold**` syntax, then keep paragraphs. */

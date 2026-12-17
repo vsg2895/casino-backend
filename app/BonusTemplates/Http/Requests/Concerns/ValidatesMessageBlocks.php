@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\BonusTemplates\Http\Requests\Concerns;
 
 use App\BonusTemplates\Models\BonusTemplate;
+use Illuminate\Validation\Rule;
 
 /**
  * Rules for the message blocks, written ONCE.
@@ -49,6 +50,101 @@ trait ValidatesMessageBlocks
             'offer_terms.*.value' => ['required_with:offer_terms', 'string', 'max:40'],
 
             'secondary_text' => ['nullable', 'string', 'max:65000'],
+
+            // ── Parity with the after-verification promotion ────────────────
+            // Every rule below mirrors that template's own, for the reason in
+            // the class note: copy moved between the two features must not be
+            // rejected on arrival.
+
+            'header_brand_text' => ['nullable', 'string', 'max:120'],
+            'confirmation_text' => ['nullable', 'string', 'max:200'],
+
+            // The second button, under the banner. Same split as the CTA pair:
+            // the label is short copy, the destination is a plain string
+            // because affiliate links carry macros `url` would reject.
+            'top_button_text' => ['nullable', 'string', 'max:80'],
+            'top_button_url'  => ['nullable', 'string', 'max:2048'],
+
+            'disclaimer_text'         => ['nullable', 'string', 'max:65000'],
+            'responsible_notice_text' => ['nullable', 'string', 'max:65000'],
+
+            // ── Footer ──────────────────────────────────────────────────────
+            'footer_tagline'           => ['nullable', 'string', 'max:65000'],
+            'footer_links'             => ['nullable', 'array', 'max:' . BonusTemplate::MAX_FOOTER_LINKS],
+            'footer_links.*.label'     => ['required_with:footer_links', 'string', 'max:40'],
+            'footer_links.*.url'       => ['required_with:footer_links', 'string', 'max:2048'],
+            'affiliate_disclosure_text' => ['nullable', 'string', 'max:65000'],
+            'reason_text'              => ['nullable', 'string', 'max:255'],
+            'age_disclaimer_text'      => ['nullable', 'string', 'max:255'],
+            'postal_address'           => ['nullable', 'string', 'max:255'],
+
+            /*
+             * A REAL address, because the footer renders it as `mailto:` and a
+             * malformed one produces a link that silently opens an empty
+             * compose window. Nullable: empty means inherit the branding
+             * site's, which is what every campaign did before this field
+             * existed.
+             */
+            'contact_email' => ['nullable', 'string', 'email', 'max:255'],
+
+            'email_preferences_label' => ['nullable', 'string', 'max:60'],
+            'email_preferences_url'   => ['nullable', 'string', 'max:2048'],
+            'copyright_text'          => ['nullable', 'string', 'max:255'],
+            'unsubscribe_label'       => ['nullable', 'string', 'max:60'],
+
+            // ── Typography ──────────────────────────────────────────────────
+            // Bounded, not free: body copy under 12px is unreadable on a phone
+            // and a button label over 24px wraps inside a 280px pill.
+            'intro_text_font_size' => [
+                'nullable', 'integer',
+                'min:' . BonusTemplate::INTRO_TEXT_MIN_SIZE,
+                'max:' . BonusTemplate::INTRO_TEXT_MAX_SIZE,
+            ],
+            'button_text_font_size' => [
+                'nullable', 'integer',
+                'min:' . BonusTemplate::BUTTON_TEXT_MIN_SIZE,
+                'max:' . BonusTemplate::BUTTON_TEXT_MAX_SIZE,
+            ],
+
+            // ── Palette ─────────────────────────────────────────────────────
+            // Null means INHERIT the branding site's colour, so none of these
+            // is required and none carries a default here.
+            ...$this->colorRules(),
+
+            /*
+             * Which optional blocks are switched off.
+             *
+             * Constrained to the declared list rather than accepted as free
+             * strings: an unknown name would be stored, ignored by the
+             * renderer, and reappear in the editor as a toggle for a field
+             * nobody can find.
+             */
+            'hidden_blocks'   => ['nullable', 'array'],
+            'hidden_blocks.*' => ['string', Rule::in(BonusTemplate::OPTIONAL_BLOCKS)],
         ];
+    }
+
+    /**
+     * One rule per palette column, plus the optional intro panel.
+     *
+     * Generated from the model's own list so a colour added there cannot be
+     * saved without a rule — the failure mode otherwise is silent: the column
+     * exists, the editor sends it, validation drops it, and the picker springs
+     * back to the inherited colour on the next load.
+     *
+     * @return array<string, mixed>
+     */
+    private function colorRules(): array
+    {
+        $rules = [];
+
+        foreach ([...BonusTemplate::COLOR_FIELDS, 'intro_text_background_color'] as $field) {
+            // `#rgb`, `#rrggbb` or `#rrggbbaa` — the three forms the admin's
+            // colour input can produce. Anything else is a paste from a design
+            // tool and is rejected loudly rather than rendered as broken CSS.
+            $rules[$field] = ['nullable', 'string', 'max:32', 'regex:/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/'];
+        }
+
+        return $rules;
     }
 }

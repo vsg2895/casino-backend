@@ -53,28 +53,158 @@ class BonusTemplate extends Model
      * The same structure the post-verification promotion uses, and declared
      * once here because four places need the identical list: the Form
      * Request, the controller's column filter, the draft the preview renders
-     * and the API Resource. An empty block is simply not rendered — there is
-     * no separate "hidden" flag to keep in step with the text.
+     * and the API Resource. An empty block is simply not rendered — but empty
+     * is NOT the only way to hide one; see {@see OPTIONAL_BLOCKS}, which keeps
+     * the text while switching the block off.
+     *
+     * Everything from `top_button_text` down was added for parity with the
+     * after-verification promotion editor, which had all of it and this did
+     * not. {@see \App\BonusTemplates\Services\BonusTemplateEmailService} reads
+     * a null here as INHERIT from the branding site, never as empty.
      *
      * @var list<string>
      */
     public const array MESSAGE_FIELDS = [
         'subject',
         'preheader',
+        'header_brand_text',
+        'confirmation_text',
         'eyebrow_text',
         'heading',
         'intro_text',
         'hero_image_url',
         'hero_url',
+        'top_button_text',
+        'top_button_url',
         'cta_button_text',
         'cta_button_url',
         'highlight_text',
         'offer_terms',
         'secondary_text',
+        'disclaimer_text',
+        'responsible_notice_text',
+        // Footer
+        'footer_tagline',
+        'footer_links',
+        'affiliate_disclosure_text',
+        'reason_text',
+        'age_disclaimer_text',
+        'postal_address',
+        'contact_email',
+        'email_preferences_label',
+        'email_preferences_url',
+        'copyright_text',
+        'unsubscribe_label',
+        // Typography
+        'intro_text_font_size',
+        'button_text_font_size',
+        // Palette + the optional intro panel
+        ...self::COLOR_FIELDS,
+        'intro_text_background_color',
+        // Which optional blocks are switched off
+        'hidden_blocks',
     ];
 
     /** Blocks that honour the house `**bold**` syntax when rendered. */
-    public const array RICH_FIELDS = ['intro_text', 'secondary_text'];
+    public const array RICH_FIELDS = [
+        'intro_text',
+        'secondary_text',
+        'disclaimer_text',
+        'responsible_notice_text',
+        'footer_tagline',
+        'affiliate_disclosure_text',
+    ];
+
+    /**
+     * The palette, one entry per painted surface.
+     *
+     * Deliberately the SAME KEYS as `SitePromotionEmail::COLOR_DEFAULTS`, which
+     * is what makes inheritance a plain array lookup rather than a mapping
+     * table: a null column here is filled from the branding row's column of the
+     * same name, and only then from that feature's own default. No defaults are
+     * repeated in this file — there is one set of them, and it belongs to the
+     * feature that owns the design.
+     *
+     * @var list<string>
+     */
+    public const array COLOR_FIELDS = [
+        'background_color',
+        'body_background_color',
+        'header_color',
+        'heading_color',
+        'text_color',
+        'secondary_text_color',
+        'muted_text_color',
+        'button_color',
+        'accent_color',
+        'footer_background_color',
+        'footer_text_color',
+        'footer_link_color',
+    ];
+
+    /**
+     * Every block an operator may switch off while keeping its text.
+     *
+     * THE ONE PLACE a block is declared optional, mirroring
+     * {@see \App\Models\VerificationPromotionEmail::OPTIONAL_BLOCKS}. Hiding
+     * writes the field's NAME into `hidden_blocks`; the column keeps its copy,
+     * so restoring a block is a toggle and never a retype.
+     *
+     * The opt-out link is absent on purpose and must stay absent: this is
+     * marketing mail, and whether the reader can leave is not a layout choice.
+     *
+     * @var list<string>
+     */
+    public const array OPTIONAL_BLOCKS = [
+        'preheader',
+        'header_brand_text',
+        'confirmation_text',
+        'eyebrow_text',
+        'heading',
+        'intro_text',
+        'hero_image_url',
+        'hero_url',
+        'top_button_text',
+        'top_button_url',
+        'highlight_text',
+        'offer_terms',
+        'cta_button_text',
+        'cta_button_url',
+        'secondary_text',
+        'disclaimer_text',
+        'responsible_notice_text',
+        'footer_tagline',
+        'footer_links',
+        'affiliate_disclosure_text',
+        'reason_text',
+        'age_disclaimer_text',
+        'postal_address',
+        'contact_email',
+        'email_preferences_label',
+        'email_preferences_url',
+        'copyright_text',
+    ];
+
+    /**
+     * Intro paragraph sizing, in px — the same range the after-verification
+     * promotion uses, read by the Form Request, the renderer's fallback and the
+     * admin's number input alike.
+     */
+    public const int INTRO_TEXT_DEFAULT_SIZE = 16;
+
+    public const int INTRO_TEXT_MIN_SIZE = 12;
+
+    public const int INTRO_TEXT_MAX_SIZE = 32;
+
+    /** Button label sizing, in px. One value for every button in the message. */
+    public const int BUTTON_TEXT_DEFAULT_SIZE = 16;
+
+    public const int BUTTON_TEXT_MIN_SIZE = 12;
+
+    public const int BUTTON_TEXT_MAX_SIZE = 24;
+
+    /** The ticket is a row of columns in a 600px email, not a table. */
+    public const int MAX_FOOTER_LINKS = 6;
 
     /** The ticket is a row of columns in a 600px email, not a table. */
     public const int MAX_OFFER_TERMS = 6;
@@ -84,20 +214,13 @@ class BonusTemplate extends Model
         'site_id',
         'casino_id',
         'bonus_snapshot',
-        'subject',
-        'preheader',
         'from_name',
         'from_email',
-        'eyebrow_text',
-        'heading',
-        'intro_text',
-        'hero_image_url',
-        'hero_url',
-        'cta_button_text',
-        'cta_button_url',
-        'highlight_text',
-        'offer_terms',
-        'secondary_text',
+        // Every editable block, typography value, colour and the hidden-block
+        // list — ONE list, so a field added above is fillable here with no
+        // second edit. `fill()` silently discards anything not named, and that
+        // is exactly how a new block reaches the preview and never the row.
+        ...self::MESSAGE_FIELDS,
         'audience',
         'recipient_scope',
         'delay_days',
@@ -109,13 +232,51 @@ class BonusTemplate extends Model
     protected function casts(): array
     {
         return [
-            'bonus_snapshot'   => 'array',
-            'offer_terms'      => 'array',
-            'delay_days'       => 'integer',
-            'include_existing' => 'boolean',
-            'is_active'        => 'boolean',
-            'activated_at'     => 'datetime',
+            'bonus_snapshot'         => 'array',
+            'offer_terms'            => 'array',
+            'footer_links'           => 'array',
+            'hidden_blocks'          => 'array',
+            'delay_days'             => 'integer',
+            // Nullable on purpose: null is "not set", which the renderer fills
+            // from its own constant. Casting to integer would turn it into 0
+            // and the two would stop being distinguishable.
+            'intro_text_font_size'   => 'integer',
+            'button_text_font_size'  => 'integer',
+            'include_existing'       => 'boolean',
+            'is_active'              => 'boolean',
+            'activated_at'           => 'datetime',
         ];
+    }
+
+    /**
+     * Visibility flag per optional block, for the renderer.
+     *
+     * Everything not explicitly hidden is visible, which is what makes the new
+     * column safe to deploy: a campaign written before it has no `hidden_blocks`
+     * at all and therefore renders exactly as it did. The same default covers
+     * the live preview, which builds an UNSAVED model where the attribute is
+     * simply absent.
+     *
+     * Unknown keys in the stored list are ignored rather than trusted, so a name
+     * left behind by a renamed field can never blank out a block that still
+     * exists.
+     *
+     * @return array<string, bool>
+     */
+    public function visibleBlocks(): array
+    {
+        $hidden = array_flip(array_filter(
+            (array) ($this->hidden_blocks ?? []),
+            static fn (mixed $key): bool => is_string($key),
+        ));
+
+        $flags = [];
+
+        foreach (self::OPTIONAL_BLOCKS as $block) {
+            $flags[$block] = ! isset($hidden[$block]);
+        }
+
+        return $flags;
     }
 
     /** The BRANDING site — from name, from address, links, footer. Not recipients. */

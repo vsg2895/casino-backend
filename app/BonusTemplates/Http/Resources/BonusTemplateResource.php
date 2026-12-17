@@ -6,6 +6,7 @@ namespace App\BonusTemplates\Http\Resources;
 
 use App\BonusTemplates\Models\BonusTemplate;
 use App\BonusTemplates\Services\BonusSnapshot;
+use App\BonusTemplates\Services\BonusTemplateEmailService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -76,18 +77,22 @@ class BonusTemplateResource extends JsonResource
              * empty, not omitted: the editor binds a field to each one and a
              * missing key would bind to undefined.
              */
-            'subject'         => $this->subject,
-            'preheader'       => $this->preheader,
-            'eyebrow_text'    => $this->eyebrow_text,
-            'heading'         => $this->heading,
-            'intro_text'      => $this->intro_text,
-            'hero_image_url'  => $this->hero_image_url,
-            'hero_url'        => $this->hero_url,
-            'cta_button_text' => $this->cta_button_text,
-            'cta_button_url'  => $this->cta_button_url,
-            'highlight_text'  => $this->highlight_text,
-            'offer_terms'     => $this->offer_terms ?? [],
-            'secondary_text'  => $this->secondary_text,
+            ...$this->blocks(),
+
+            /*
+             * What the campaign would render if it overrode nothing.
+             *
+             * The new footer, disclaimer and palette columns are nullable, and
+             * null means INHERIT the branding site — so the editor cannot show
+             * a bare empty input and call it the truth. This is what the
+             * placeholder text and the colour pickers display, and it is why
+             * clearing a field in the admin is a safe thing to do: it returns
+             * the campaign to the brand rather than blanking the email.
+             *
+             * Recomputed per branding site, so switching the Brand picker
+             * changes what the editor offers to fall back to.
+             */
+            'inherited' => $this->inherited(),
 
             'audience'        => $this->audience,
             'recipient_scope' => $this->recipient_scope,
@@ -124,6 +129,78 @@ class BonusTemplateResource extends JsonResource
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+    }
+
+    /**
+     * Every editable block, from the model's own list.
+     *
+     * Enumerated from `MESSAGE_FIELDS` rather than written out: the editor
+     * binds an input to each key, and a block added to the model but forgotten
+     * here would save correctly, render correctly in the email, and be
+     * invisible in the form that is supposed to control it — the quietest of
+     * the three possible bugs.
+     *
+     * The JSON blocks are coalesced to `[]` and never null, because the screen
+     * iterates them; everything else is sent as stored, null included, since
+     * null is a meaningful value here (inherit) and `''` is not the same thing.
+     *
+     * @return array<string, mixed>
+     */
+    private function blocks(): array
+    {
+        $out = [];
+
+        foreach (BonusTemplate::MESSAGE_FIELDS as $field) {
+            $value = $this->resource->getAttribute($field);
+
+            $out[$field] = match ($field) {
+                'offer_terms', 'footer_links', 'hidden_blocks' => $value ?? [],
+                default => $value,
+            };
+        }
+
+        return $out;
+    }
+
+    /**
+     * The branding site's values for every field a null column falls back to.
+     *
+     * Read-only and derived — the editor shows these as placeholders and as the
+     * colour pickers' starting values, and saves nothing from them unless the
+     * operator actually changes one.
+     *
+     * Built through the SAME service the mailer uses, so what the editor calls
+     * "inherited" is literally what the email will contain. A second
+     * implementation here would be a second source of truth, and the two would
+     * drift the first time a fallback changed.
+     *
+     * @return array<string, mixed>
+     */
+    private function inherited(): array
+    {
+        $site = $this->resource->site;
+
+        if ($site === null) {
+            return [];
+        }
+
+        $branding = app(BonusTemplateEmailService::class)->branding($site);
+
+        $out = [];
+
+        foreach (['postal_address', 'contact_email', 'copyright_text', 'disclaimer_text', 'unsubscribe_label'] as $field) {
+            $out[$field] = (string) $branding->getAttribute($field);
+        }
+
+        // The resolved palette for a campaign that overrides nothing — which is
+        // what the pickers must show, since a null column is not a colour.
+        $blank = new BonusTemplate(['site_id' => $site->id]);
+        $blank->setRelation('site', $site);
+
+        $out['colors'] = app(BonusTemplateEmailService::class)->paletteFor($blank, $branding);
+        $out['header_brand_text'] = (string) $site->name;
+
+        return $out;
     }
 
     /**

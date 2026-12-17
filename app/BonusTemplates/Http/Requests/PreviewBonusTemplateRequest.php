@@ -48,6 +48,9 @@ class PreviewBonusTemplateRequest extends FormRequest
             // would be a worse preview than one showing a broken image.
             ...array_merge($this->messageBlockRules(), [
                 'hero_image_url' => ['nullable', 'string', 'max:2048'],
+                // Same reason as `from_email` above: the pane keeps rendering
+                // while the footer address is being typed.
+                'contact_email'  => ['nullable', 'string', 'max:255'],
             ]),
             'audience'  => ['nullable', Rule::in(BonusTemplate::AUDIENCES)],
         ];

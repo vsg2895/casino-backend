@@ -20,6 +20,7 @@ use App\Models\SitePromotionEmail;
 use App\Models\Casino;
 use App\Models\Site;
 use App\Services\Mail\PromotionTestSendResult;
+use App\Support\SchemaGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -516,7 +517,7 @@ class BonusTemplateController extends Controller
      */
     private function fields(array $data): array
     {
-        return array_intersect_key($data, array_flip([
+        $fields = array_intersect_key($data, array_flip([
             'name',
             'site_id',
             'casino_id',
@@ -528,6 +529,23 @@ class BonusTemplateController extends Controller
             'delay_days',
             'include_existing',
         ]));
+
+        /*
+         * The code may ship before its migration does.
+         *
+         * MESSAGE_FIELDS grew by 33 columns for parity with the
+         * after-verification promotion. Without this filter, saving ANY
+         * campaign on a database that has not run
+         * `2026_12_23_100000_add_promotion_parity_fields_to_bonus_templates`
+         * fails with SQLSTATE[42S22] on the first unknown column — so a deploy
+         * that reaches the web server before the migrator would take the whole
+         * editor down, not just the new fields.
+         *
+         * With it, the new inputs simply do not persist until `migrate` runs,
+         * and everything that worked before keeps working. Memoised per
+         * process, so this is one `SHOW COLUMNS` per request at most.
+         */
+        return SchemaGuard::onlyExistingColumns('bonus_templates', $fields);
     }
 
     /**
