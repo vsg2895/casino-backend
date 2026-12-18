@@ -6,6 +6,7 @@ namespace App\Mail;
 
 use App\Mail\Concerns\HasSenderOverride;
 use App\Mail\Contracts\SenderOverridable;
+use App\Services\Mail\Transport\SendgridClickTrackingClient;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\{Content, Envelope, Address, Headers};
@@ -58,14 +59,23 @@ class PromotionEmail extends Mailable implements SenderOverridable
      * RFC 8058 one-click unsubscribe headers so Gmail/Yahoo/Apple show a native
      * "Unsubscribe" button that opts the recipient out with a single POST.
      */
+    /**
+     * One-click unsubscribe, plus the marker that keeps SendGrid's hands off
+     * the offer's links — the same reason as on
+     * {@see PostVerificationPromotionEmail::headers()}, which has the full note:
+     * the branded click domain `url7462.winpalack.com` serves a `*.sendgrid.net`
+     * certificate, so iOS Safari blocks every rewritten link outright.
+     */
     public function headers(): Headers
     {
-        return new Headers(
-            text: $this->oneClickUrl === '' ? [] : [
-                'List-Unsubscribe'      => '<' . $this->oneClickUrl . '>',
-                'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click',
-            ],
-        );
+        $text = [SendgridClickTrackingClient::DISABLE_HEADER => 'disabled'];
+
+        if ($this->oneClickUrl !== '') {
+            $text['List-Unsubscribe'] = '<' . $this->oneClickUrl . '>';
+            $text['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
+        }
+
+        return new Headers(text: $text);
     }
 
     public function content(): Content

@@ -6,6 +6,7 @@ namespace App\Mail;
 
 use App\Mail\Concerns\HasSenderOverride;
 use App\Mail\Contracts\SenderOverridable;
+use App\Services\Mail\Transport\SendgridClickTrackingClient;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\{Address, Envelope, Content, Headers};
@@ -78,16 +79,43 @@ class PostVerificationPromotionEmail extends Mailable implements SenderOverridab
 
     /**
      * RFC 8058 one-click unsubscribe headers so Gmail/Yahoo/Apple show a native
-     * "Unsubscribe" button that opts the recipient out with a single POST.
+     * "Unsubscribe" button that opts the recipient out with a single POST — and
+     * the marker that keeps SendGrid's hands off the CTA.
+     *
+     * ── WHY CLICK TRACKING IS OFF ON THIS STREAM (2026-12-18) ───────────────
+     *
+     * With it on, SendGrid rewrites every href to its branded click domain,
+     * `url7462.winpalack.com`, which is a CNAME to sendgrid.net. That host
+     * answers :443 with a certificate for `*.sendgrid.net` — no certificate was
+     * ever issued for the branded name — so the hostname does not match, and
+     * Safari on iOS does not show a bypassable warning for it: it blocks the
+     * page with "this site may be impersonating url7462.winpalack.com".
+     *
+     * The recipient has just confirmed their address and the next thing we send
+     * them is a button that their phone calls a phishing attempt. Every click on
+     * this campaign was landing there.
+     *
+     * The marker never leaves the app: {@see SendgridClickTrackingClient} strips
+     * it and swaps in `tracking_settings.click_tracking`. Setting it on the
+     * MESSAGE keeps it independent of the transport — over SMTP it is an inert
+     * X- header, and every other stream on the same mailer still follows the
+     * account's own tracking settings.
+     *
+     * Opens are unaffected (that is a pixel, not a rewritten link). Per-link
+     * click stats for this campaign are the price, and they were buying nothing
+     * but blocked clicks. Turn this back on only once the branded link domain
+     * serves a certificate that matches it.
      */
     public function headers(): Headers
     {
-        return new Headers(
-            text: $this->oneClickUrl === '' ? [] : [
-                'List-Unsubscribe'      => '<' . $this->oneClickUrl . '>',
-                'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click',
-            ],
-        );
+        $text = [SendgridClickTrackingClient::DISABLE_HEADER => 'disabled'];
+
+        if ($this->oneClickUrl !== '') {
+            $text['List-Unsubscribe'] = '<' . $this->oneClickUrl . '>';
+            $text['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
+        }
+
+        return new Headers(text: $text);
     }
 
     public function content(): Content
