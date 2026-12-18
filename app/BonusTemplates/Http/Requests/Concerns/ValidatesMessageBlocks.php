@@ -56,7 +56,6 @@ trait ValidatesMessageBlocks
             // the class note: copy moved between the two features must not be
             // rejected on arrival.
 
-            'header_brand_text' => ['nullable', 'string', 'max:120'],
             'confirmation_text' => ['nullable', 'string', 'max:200'],
 
             // The second button, under the banner. Same split as the CTA pair:

@@ -79,22 +79,17 @@
             <td align="center" style="padding:32px 16px;">
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px; background-color:{{ $c['body_background_color'] }};">
 
-                    {{-- Header band: the brand, linked to the offer. --}}
-                    @if ($block('header_brand_text'))
-                        <tr>
-                            <td align="center" style="padding:18px 24px; background-color:{{ $c['header_color'] }};">
-                                @if ($heroLinked)
-                                    <a href="{{ $b['hero_url'] }}" target="_blank" rel="nofollow sponsored noopener"
-                                       style="font-size:18px; font-weight:bold; color:#ffffff; text-decoration:none;">{{ $b['header_brand_text'] }}</a>
-                                @else
-                                    <span style="font-size:18px; font-weight:bold; color:#ffffff;">{{ $b['header_brand_text'] }}</span>
-                                @endif
-                            </td>
-                        </tr>
-                    @endif
+                    {{-- NO HEADER BAND.
 
-                    {{-- Confirmation strip: one line of fact, directly under
-                         the band. --}}
+                         The after-verification promotion opens with a coloured
+                         strip carrying the brand name. This template does not,
+                         by explicit decision on 2026-12-18 — the two layouts
+                         are otherwise the same. Written down because an email
+                         with no brand at the top looks like an omission, and
+                         the next person to notice would put it back. --}}
+
+                    {{-- Confirmation strip: one line of fact, at the top of
+                         the card. --}}
                     @if ($block('confirmation_text'))
                         <tr>
                             <td align="center" style="padding:10px 24px; background-color:{{ $c['button_color'] }}; font-size:13px; font-weight:bold; color:#ffffff;">

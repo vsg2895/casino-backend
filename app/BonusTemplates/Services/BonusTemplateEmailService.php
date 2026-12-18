@@ -139,7 +139,16 @@ final class BonusTemplateEmailService
          */
         $blocks = [
             'preheader'         => $replace($template->preheader),
-            'header_brand_text' => $this->inherit($template, $branding, 'header_brand_text', $replace, (string) $site->name),
+            /*
+             * NO HEADER BAND. The after-verification promotion opens with a
+             * coloured strip carrying the brand name; this template
+             * deliberately does not, by explicit decision on 2026-12-18. The
+             * two screens are otherwise the same field for field.
+             *
+             * Stated here rather than left as an absence, because "the brand
+             * name is missing from the top of the email" is exactly the kind
+             * of thing somebody restores as a bug fix.
+             */
             'confirmation_text' => $replace($template->confirmation_text),
             'eyebrow_text'      => $replace($template->eyebrow_text),
             'heading'           => $replace($template->heading),
@@ -246,8 +255,8 @@ final class BonusTemplateEmailService
      * Three sources in order — the campaign's own column, the branding site's
      * column of the SAME NAME, then a default.
      *
-     * The five surfaces the branding table does not have (`body_background`,
-     * `header`, and the three footer colours) are defaulted from the palette
+     * The four surfaces the branding table does not have (`body_background`
+     * and the three footer colours) are defaulted from the palette
      * the layout ALREADY used for them rather than from the light
      * after-verification design. That is deliberate and it is what keeps an
      * un-edited campaign looking identical: the footer was painted with
@@ -279,7 +288,6 @@ final class BonusTemplateEmailService
         // value, else the colour this layout already painted them with.
         $derived = [
             'body_background_color'   => $base['background_color'],
-            'header_color'            => $base['button_color'],
             'footer_background_color' => $base['background_color'],
             'footer_text_color'       => $base['muted_text_color'],
             'footer_link_color'       => $base['accent_color'],

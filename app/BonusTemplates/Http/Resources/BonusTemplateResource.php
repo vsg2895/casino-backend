@@ -198,7 +198,6 @@ class BonusTemplateResource extends JsonResource
         $blank->setRelation('site', $site);
 
         $out['colors'] = app(BonusTemplateEmailService::class)->paletteFor($blank, $branding);
-        $out['header_brand_text'] = (string) $site->name;
 
         return $out;
     }

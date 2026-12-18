@@ -67,7 +67,6 @@ class BonusTemplate extends Model
     public const array MESSAGE_FIELDS = [
         'subject',
         'preheader',
-        'header_brand_text',
         'confirmation_text',
         'eyebrow_text',
         'heading',
@@ -118,6 +117,10 @@ class BonusTemplate extends Model
     /**
      * The palette, one entry per painted surface.
      *
+     * `header_color` is deliberately ABSENT: this template has no header band
+     * (see the Blade), so a picker for it would paint nothing — which reads as
+     * a broken control rather than as a design decision.
+     *
      * Deliberately the SAME KEYS as `SitePromotionEmail::COLOR_DEFAULTS`, which
      * is what makes inheritance a plain array lookup rather than a mapping
      * table: a null column here is filled from the branding row's column of the
@@ -130,7 +133,6 @@ class BonusTemplate extends Model
     public const array COLOR_FIELDS = [
         'background_color',
         'body_background_color',
-        'header_color',
         'heading_color',
         'text_color',
         'secondary_text_color',
@@ -157,7 +159,6 @@ class BonusTemplate extends Model
      */
     public const array OPTIONAL_BLOCKS = [
         'preheader',
-        'header_brand_text',
         'confirmation_text',
         'eyebrow_text',
         'heading',

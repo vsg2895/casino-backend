@@ -154,9 +154,20 @@ class BonusTemplateSend extends Model
         return static::query()->where('unsubscribe_token', $token)->first();
     }
 
+    /**
+     * The campaign this row was sent for — INCLUDING a deleted one.
+     *
+     * `withTrashed()` for the same reason {@see casinoId()} uses it: campaigns
+     * soft-delete, and this table is the permanent record of what actually went
+     * out. Without it the relation inherits the SoftDeletes global scope, so
+     * the moment a campaign is deleted every one of its history rows resolves
+     * `template` to null and the Send history screen shows a blank campaign
+     * name — the log of real deliveries reading as orphaned rows, which is
+     * exactly when somebody is looking at it.
+     */
     public function template(): BelongsTo
     {
-        return $this->belongsTo(BonusTemplate::class, 'bonus_template_id');
+        return $this->belongsTo(BonusTemplate::class, 'bonus_template_id')->withTrashed();
     }
 
     public function brandingSite(): BelongsTo

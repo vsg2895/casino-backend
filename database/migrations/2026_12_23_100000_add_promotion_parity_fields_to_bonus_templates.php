@@ -58,7 +58,6 @@ return new class extends Migration
      */
     private const array STRING_COLUMNS = [
         'top_button_text',
-        'header_brand_text',
         'confirmation_text',
         'reason_text',
         'age_disclaimer_text',
@@ -104,7 +103,6 @@ return new class extends Migration
     private const array COLOR_COLUMNS = [
         'background_color',
         'body_background_color',
-        'header_color',
         'heading_color',
         'text_color',
         'secondary_text_color',
