@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Public;
 
+use App\Support\DeviceProfile;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Public\Forum\RegisterForumUserRequest;
 use App\Models\ForumUser;
@@ -52,6 +53,14 @@ class ForumAuthController extends Controller
             $request->safe()->only(['display_name', 'email', 'password']),
             $this->ips->resolveOrigin($request),
             $request->boolean('marketing_consent'),
+            /*
+             * The User-Agent comes from `X-Visitor-UA`, never from this
+             * request's own header: the site's Next.js server makes this call,
+             * so the inbound User-Agent is Node's — the same trap
+             * `X-Visitor-IP` exists for. Trusted on the same terms: the call
+             * carries the site key, which only that server holds.
+             */
+            DeviceProfile::from($request->validated('device'), $request->header('X-Visitor-UA')),
         );
 
         return response()->json([
@@ -129,6 +138,10 @@ class ForumAuthController extends Controller
         $validated = $request->validate([
             // Long: a Google ID token is a JWT with a full profile in it.
             'id_token' => ['required', 'string', 'max:4096'],
+            // Optional, and only used when this call creates the account —
+            // see linkGoogle(). Same loose shape as the register form's.
+            'device'   => ['sometimes', 'array', 'max:24'],
+            'device.*' => ['nullable'],
         ]);
 
         $identity = $google->verify($validated['id_token']);
@@ -146,7 +159,12 @@ class ForumAuthController extends Controller
             return response()->json(['message' => 'This account cannot sign in.'], Response::HTTP_FORBIDDEN);
         }
 
-        $this->accounts->linkGoogle($member, $identity, $this->ips->resolveOrigin($request));
+        $this->accounts->linkGoogle(
+            $member,
+            $identity,
+            $this->ips->resolveOrigin($request),
+            DeviceProfile::from($validated['device'] ?? null, $request->header('X-Visitor-UA')),
+        );
 
         return response()->json([
             'data' => [

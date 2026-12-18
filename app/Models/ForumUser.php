@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Support\SchemaGuard;
 use App\Models\Contracts\SignupGeoLocatable;
 use Illuminate\Database\Eloquent\{Builder, SoftDeletes};
 use Illuminate\Database\Eloquent\Relations\{HasMany, BelongsTo};
@@ -88,6 +89,10 @@ class ForumUser extends Authenticatable implements SignupGeoLocatable
             // successful or not. Never mass-assigned: where somebody
             // registered from is observed, never submitted.
             'registration_geo_resolved_at' => 'datetime',
+            // What the browser was at registration. Observed, never submitted,
+            // so it is cast but deliberately absent from $fillable; only
+            // App\Support\DeviceProfile decides its shape.
+            'registration_device' => 'array',
             'password'             => 'hashed',
             'trust_level'          => 'integer',
             'posts_count'          => 'integer',
@@ -277,6 +282,29 @@ class ForumUser extends Authenticatable implements SignupGeoLocatable
      * @param  string|null  $hint    Cloudflare's own country verdict, free and instant.
      * @return bool Whether a geo lookup should be queued for this member.
      */
+    /**
+     * Record what the member's browser was when they registered.
+     *
+     * Written ONCE, at registration, and never refreshed on a later sign-in:
+     * unlike a newsletter subscribe — which is a fresh opt-in every time and so
+     * a fresh observation — this column answers "what did they register from",
+     * and overwriting it on every login would answer a different question
+     * nobody asked. Last-seen state lives in `last_seen_at`.
+     *
+     * A null profile never clears what is on file: "we learned nothing this
+     * time" is not evidence the earlier observation was wrong.
+     *
+     * @param  array<string, mixed>|null  $profile  already normalised by DeviceProfile
+     */
+    public function recordRegistrationDevice(?array $profile): void
+    {
+        if ($profile === null || ! SchemaGuard::hasColumn('forum_users', 'registration_device')) {
+            return;
+        }
+
+        $this->forceFill(['registration_device' => $profile])->save();
+    }
+
     public function recordRegistrationOrigin(?string $ip, ?string $source, ?string $hint): bool
     {
         if ($ip === null) {

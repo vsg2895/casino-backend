@@ -46,9 +46,13 @@ class ForumAccountService
      *         packed `$request->ip()`, which behind Cloudflare is one of our
      *         own hops and recorded every member as the hosting provider —
      *         see the forum_users geo migration.
+     * @param  array<string, mixed>|null  $device  What the registration came
+     *         from, already normalised by {@see \App\Support\DeviceProfile} in
+     *         the request — the User-Agent half of it is a header and would be
+     *         gone anywhere further down.
      * @return string The confirmation link that was mailed.
      */
-    public function register(Site $site, array $fields, array $origin, bool $marketingConsent): string
+    public function register(Site $site, array $fields, array $origin, bool $marketingConsent, ?array $device = null): string
     {
         $member = ForumUser::create([
             ...$fields,
@@ -79,6 +83,10 @@ class ForumAccountService
         if ($member->recordRegistrationOrigin($origin['ip'], $origin['source'], $origin['country_hint'])) {
             ResolveSignupGeo::for($member);
         }
+
+        // WHAT it came from, beside where. No follow-up lookup is owed — the
+        // browser already said everything there is to say.
+        $member->recordRegistrationDevice($device);
 
         $link = $this->verificationLink($member, $site);
 
@@ -155,9 +163,16 @@ class ForumAccountService
      *         registration origin already, and overwriting it with today's
      *         address would turn "where they signed up" into "where they last
      *         signed in", which is a different column and one nothing asks for.
+     * @param  array<string, mixed>|null  $device  Likewise recorded only for an
+     *         account this call creates. Already normalised by
+     *         {@see \App\Support\DeviceProfile}.
      */
-    public function linkGoogle(ForumUser $member, array $identity, array $origin = ['ip' => null, 'source' => null, 'country_hint' => null]): void
-    {
+    public function linkGoogle(
+        ForumUser $member,
+        array $identity,
+        array $origin = ['ip' => null, 'source' => null, 'country_hint' => null],
+        ?array $device = null,
+    ): void {
         $isNew = ! $member->exists;
 
         $member->forceFill([
@@ -170,6 +185,13 @@ class ForumAccountService
 
         if ($isNew && $member->recordRegistrationOrigin($origin['ip'], $origin['source'], $origin['country_hint'])) {
             ResolveSignupGeo::for($member);
+        }
+
+        // Only for an account this call CREATES, on exactly the reasoning the
+        // origin above is guarded by: a returning member signing in on a new
+        // laptop must not have "what they registered from" rewritten to it.
+        if ($isNew) {
+            $member->recordRegistrationDevice($device);
         }
     }
 

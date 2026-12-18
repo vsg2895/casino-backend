@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Models\Contracts\SignupGeoLocatable;
+use App\Support\SchemaGuard;
 use Illuminate\Database\Eloquent\{Builder, SoftDeletes, Model};
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
@@ -41,6 +42,10 @@ class Newsletter extends Model implements SignupGeoLocatable
             // not. Like the two above it is never mass-assigned: the origin of
             // a signup is observed, never submitted.
             'geo_resolved_at' => 'datetime',
+            // What the browser was. Same rule as the geo columns and absent
+            // from $fillable for the same reason — it is observed, not
+            // submitted, and only DeviceProfile decides its shape.
+            'signup_device' => 'array',
         ];
     }
 
@@ -159,6 +164,30 @@ class Newsletter extends Model implements SignupGeoLocatable
      * @param  string|null  $hint    Cloudflare's own country verdict, free and instant.
      * @return bool Whether a geo lookup should be queued for this row.
      */
+    /**
+     * Record what the subscriber's browser was, if we learned anything.
+     *
+     * Written on every subscribe INCLUDING a repeat, for the same reason
+     * {@see recordSignupOrigin()} is: re-subscribing is a fresh opt-in and
+     * therefore a fresh observation, and somebody who has changed phone since
+     * last year should not stay filed under the old one.
+     *
+     * A null profile never clears what is on file. "We learned nothing this
+     * time" — an old client, JavaScript off, a request that carried no device
+     * block — is not evidence that the previous observation was wrong, and
+     * blanking it would lose the only record we have.
+     *
+     * @param  array<string, mixed>|null  $profile  already normalised by DeviceProfile
+     */
+    public function recordSignupDevice(?array $profile): void
+    {
+        if ($profile === null || ! SchemaGuard::hasColumn('newsletters', 'signup_device')) {
+            return;
+        }
+
+        $this->forceFill(['signup_device' => $profile])->save();
+    }
+
     public function recordSignupOrigin(?string $ip, ?string $source, ?string $hint): bool
     {
         if ($ip === null) {

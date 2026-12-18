@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Support\DeviceProfile;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ModerateForumPostsRequest;
 use App\Http\Requests\Admin\UpdateForumMemberRoleRequest;
@@ -394,6 +395,18 @@ class ForumModerationController extends Controller
                 'registration_country' => $m->registration_country,
                 'registration_region' => $m->registration_region,
                 'registration_city' => $m->registration_city,
+                /*
+                 * WHAT they registered from, beside where. The whole
+                 * normalised profile plus the one-line summary, built by the
+                 * same class that wrote it so the cell, the detail panel and
+                 * the export cannot word it three ways.
+                 *
+                 * NULL on a row written before the column, and on a client
+                 * that sent nothing. Recorded once at registration and never
+                 * on a later sign-in — see ForumUser::recordRegistrationDevice().
+                 */
+                'registration_device' => $m->registration_device,
+                'registration_device_summary' => DeviceProfile::summary($m->registration_device),
                 'site' => $m->site === null ? null : ['id' => (int) $m->site->id, 'name' => $m->site->name],
             ])->all(),
             'meta' => [
@@ -477,6 +490,9 @@ class ForumModerationController extends Controller
             $m->registration_ip_source ?? '',
             $m->registration_country ?? $m->registration_country_code ?? '',
             $m->registration_city ?? '',
+            // The device SUMMARY, not the whole profile: a spreadsheet cell
+            // holding twenty keys of JSON is not something anybody reads.
+            DeviceProfile::summary($m->registration_device),
         ]);
 
         $filename = 'forum-users-' . now()->format('Y-m-d') . '.' . $format;
@@ -485,7 +501,7 @@ class ForumModerationController extends Controller
             'Confirmed at (UTC)', 'Registered at (UTC)', 'Last seen at (UTC)',
             'Posts accepted', 'Posts written',
             'Banned until (UTC)', 'Ban reason', 'Site',
-            'Registration IP', 'IP source', 'Country', 'City',
+            'Registration IP', 'IP source', 'Country', 'City', 'Device',
         ];
 
         return $format === self::EXPORT_XLSX

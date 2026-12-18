@@ -40,6 +40,27 @@ class SubscribeNewsletterRequest extends FormRequest
             'full_name' => ['nullable', 'string', 'max:255'],
 
             /*
+             * WHAT the visitor's browser is, collected by the page and posted
+             * with the form. Everything in it is optional and nothing in it is
+             * ever required: a client with JavaScript off, an old cached page
+             * or a direct API call all simply send nothing, and the signup is
+             * unaffected.
+             *
+             * Validated LOOSELY here on purpose — `array` and a size cap, with
+             * no per-key rules. App\Support\DeviceProfile is the one place
+             * that decides the shape: it trims, caps, bounds and DROPS
+             * anything it does not recognise, so a second set of rules here
+             * would be a second definition to keep in step, and the stricter
+             * of the two would start 422-ing real signups over a screen size.
+             *
+             * What this rule is for is the thing DeviceProfile cannot defend
+             * against on its own: a megabyte of JSON arriving before any of it
+             * is parsed.
+             */
+            'device'   => ['sometimes', 'array', 'max:24'],
+            'device.*' => ['nullable'],
+
+            /*
              * HONEYPOT. Rendered hidden on every subscribe form; a human never
              * fills it, a naive bot fills every field it finds.
              *

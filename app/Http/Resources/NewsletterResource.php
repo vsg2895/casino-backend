@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources;
 
+use App\Support\DeviceProfile;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -40,6 +41,21 @@ class NewsletterResource extends JsonResource
             'country'      => $this->country,
             'region'       => $this->region,
             'city'         => $this->city,
+            /*
+             * WHAT they signed up from, beside where.
+             *
+             * The whole normalised profile, plus a one-line summary built by
+             * the same class that wrote it — so the list cell, a detail panel
+             * and any future export all say the same thing rather than each
+             * assembling their own sentence from the parts.
+             *
+             * NULL on every row that predates the column, and on any signup
+             * whose client sent nothing (JavaScript off, a cached page, a
+             * direct API call). Null is honest there: nothing was recorded, as
+             * distinct from an empty object, which would claim we asked.
+             */
+            'device'         => $this->signup_device,
+            'device_summary' => DeviceProfile::summary($this->signup_device),
             'created_at' => $this->created_at,
             'deleted_at' => $this->deleted_at,
         ];

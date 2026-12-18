@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Public\SubscribeNewsletterRequest;
 use App\Http\Requests\Public\UnsubscribeNewsletterRequest;
 use App\Jobs\ProcessNewsletterSubscription;
+use App\Support\DeviceProfile;
 use App\Models\ForumUser;
 use App\Models\Newsletter;
 use App\Models\Site;
@@ -94,6 +95,24 @@ class NewsletterController extends Controller
          */
         $origin = $this->ips->resolveOrigin($request);
 
+        /*
+         * WHAT the signup came from.
+         *
+         * The User-Agent is read from `X-Visitor-UA`, NOT from the request's
+         * own `User-Agent` header, and that is the same trap `X-Visitor-IP`
+         * exists for: this endpoint is called by the site's Next.js server, so
+         * the inbound User-Agent is Node's. The route handler forwards the
+         * browser's as `X-Visitor-UA`, trusted on exactly the same terms — the
+         * call carries the site key, which only that server holds.
+         *
+         * Normalised HERE and not in the job, because the header is a property
+         * of this request and no longer exists by the time a worker runs.
+         */
+        $device = DeviceProfile::from(
+            $request->validated('device'),
+            $request->header('X-Visitor-UA'),
+        );
+
         ProcessNewsletterSubscription::dispatch(
             $site->id,
             $email,
@@ -103,6 +122,7 @@ class NewsletterController extends Controller
             $origin['ip'],
             $origin['source'],
             $origin['country_hint'],
+            $device,
         );
 
         // `email_sent` so the form can tell the visitor the truth. Without it the

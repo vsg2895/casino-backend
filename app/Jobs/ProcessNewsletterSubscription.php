@@ -66,6 +66,18 @@ class ProcessNewsletterSubscription implements ShouldQueue
         public readonly ?string $signupIpSource = null,
         /** Cloudflare's own country verdict — free, instant, and often all there is. */
         public readonly ?string $signupCountryHint = null,
+        /**
+         * WHAT the signup came from, normalised in the request.
+         *
+         * Normalised there rather than here for the same reason the IP is
+         * resolved there: a queued job has no request, so the User-Agent half
+         * of it would be gone by the time a worker runs. Already through
+         * {@see \App\Support\DeviceProfile}, so what travels on the queue is
+         * a fixed, bounded shape and never the raw client payload.
+         *
+         * @var array<string, mixed>|null
+         */
+        public readonly ?array $signupDevice = null,
     ) {
         $this->onQueue(self::ON_QUEUE);
     }
@@ -99,6 +111,10 @@ class ProcessNewsletterSubscription implements ShouldQueue
         if ($newsletter->recordSignupOrigin($this->signupIp, $this->signupIpSource, $this->signupCountryHint)) {
             ResolveSignupGeo::for($newsletter);
         }
+
+        // WHAT it came from, beside where. Unlike the origin above this needs
+        // no follow-up lookup — the browser already told us everything.
+        $newsletter->recordSignupDevice($this->signupDevice);
 
         $resubscribed = $newsletter->trashed();
         if ($resubscribed) {

@@ -36,6 +36,22 @@ class RegisterForumUserRequest extends FormRequest
              * requires.
              */
             'marketing_consent' => ['sometimes', 'boolean'],
+
+            /*
+             * WHAT the visitor's browser is, collected by the page and posted
+             * with the form. Optional in every part: a client with JavaScript
+             * off sends nothing and registers normally.
+             *
+             * Validated loosely — `array` and a size cap, no per-key rules.
+             * App\Support\DeviceProfile is the ONE place that decides the
+             * shape; a second set of rules here would be a second definition to
+             * keep in step, and the stricter of the two would start refusing
+             * real registrations over a screen size. This rule exists for the
+             * thing DeviceProfile cannot defend against on its own: a megabyte
+             * of JSON arriving before any of it is parsed.
+             */
+            'device'   => ['sometimes', 'array', 'max:24'],
+            'device.*' => ['nullable'],
             'email'        => [
                 'required',
                 /*

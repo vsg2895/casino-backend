@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Support\DeviceProfile;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\BulkNewsletterIdsRequest;
 use App\Http\Requests\Admin\ImportNewslettersRequest;
@@ -246,11 +247,14 @@ class NewsletterController extends Controller
                 $n->ip_source ?? '',
                 $n->country ?? $n->country_code ?? '',
                 $n->city ?? '',
+                // The device SUMMARY, not the whole profile: a spreadsheet cell
+                // holding twenty keys of JSON is not something anybody reads.
+                DeviceProfile::summary($n->signup_device),
             ]);
 
         return CsvExport::download(
             'newsletter.csv',
-            ['Email address', 'Created at', 'Verified at', 'IP address', 'IP source', 'Country', 'City'],
+            ['Email address', 'Created at', 'Verified at', 'IP address', 'IP source', 'Country', 'City', 'Device'],
             $rows,
         );
     }
