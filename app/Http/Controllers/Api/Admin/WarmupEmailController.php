@@ -451,7 +451,35 @@ class WarmupEmailController extends Controller
      */
     private function filtered(Request $request): Builder
     {
-        $query = WarmupEmail::query()->search($request->query('search'));
+        /*
+         * The operator's own IANA timezone, for the Last sent window.
+         *
+         * Same reasoning as filteredHistory() above: `last_sent_from` /
+         * `last_sent_to` are moments picked from a local calendar and
+         * `last_sent_at` is stored in UTC, so the zone is what decides where
+         * the operator's day starts. Absent falls back to UTC.
+         */
+        $tz = $this->filterTimezone($request);
+
+        $query = WarmupEmail::query()
+            ->search($request->query('search'))
+            /*
+             * SENT STATE FIRST, and the window only when it can mean anything.
+             *
+             * "Never sent" and "last sent between X and Y" are contradictory
+             * questions: a NULL `last_sent_at` cannot satisfy a range, so
+             * applying both would always return nothing. Rather than let the
+             * screen produce a silently empty list, the state wins and the
+             * window is skipped — which is also what the UI shows, by
+             * disabling the two pickers while "Never sent" is chosen.
+             */
+            ->sentState($request->query('sent_state'));
+
+        if (trim((string) $request->query('sent_state')) !== 'never') {
+            $query
+                ->lastSentFrom($request->query('last_sent_from'), $tz)
+                ->lastSentUntil($request->query('last_sent_to'), $tz);
+        }
 
         /*
          * TAGS, and "no tags" as a choice of its own.

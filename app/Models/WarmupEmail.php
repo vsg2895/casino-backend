@@ -6,6 +6,7 @@ namespace App\Models;
 
 use App\Models\Concerns\{HasReceiverTags, HasUnsubscribeToken};
 use App\Models\Contracts\TokenAddressable;
+use App\Support\DayWindow;
 use Illuminate\Database\Eloquent\{Model, Builder};
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
@@ -152,6 +153,75 @@ class WarmupEmail extends Model implements TokenAddressable
         return $query->where(function (Builder $q) use ($cutoff): void {
             $q->whereNull('last_sent_at')->orWhere('last_sent_at', '<=', $cutoff);
         });
+    }
+
+    /**
+     * Rows whose `last_sent_at` falls on or after a moment the operator picked.
+     *
+     * `$from` is a calendar day in the OPERATOR'S zone, optionally with a time
+     * ({@see DayWindow} for why the zone decides where their day starts, and
+     * why a given time bounds that whole minute rather than its first instant).
+     * Null, blank or unparseable applies no bound — these filters are reached
+     * from bookmarks and a stale query string must show an unfiltered listing,
+     * never an empty one.
+     *
+     * NEVER-SENT ROWS ARE EXCLUDED, and that is not an oversight: MySQL drops
+     * NULL from every comparison, and here that is the right answer. Asking
+     * "sent since Monday" about an address that was never sent to has no true
+     * answer, and {@see scopeNeverSent()} is how you ask for those instead.
+     * Contrast {@see scopeNotContactedWithin()}, where NULL must qualify
+     * because a fresh import has to be eligible for its own first send.
+     */
+    public function scopeLastSentFrom(Builder $query, mixed $from, ?string $timezone = null): Builder
+    {
+        $at = DayWindow::startUtc(self::momentString($from), $timezone);
+
+        return $at === null ? $query : $query->where('last_sent_at', '>=', $at);
+    }
+
+    /** The other half of the window; same rules as {@see scopeLastSentFrom()}. */
+    public function scopeLastSentUntil(Builder $query, mixed $to, ?string $timezone = null): Builder
+    {
+        $at = DayWindow::endUtc(self::momentString($to), $timezone);
+
+        return $at === null ? $query : $query->where('last_sent_at', '<=', $at);
+    }
+
+    /**
+     * Narrow by whether the address has EVER been sent to.
+     *
+     * `never` is the one the warmup screen exists for: a list is imported in
+     * bulk and the question that matters is which addresses the rotation has
+     * not reached yet. Reading that off the Last sent column by eye does not
+     * work past the first page, and sorting by it puts the NULLs at whichever
+     * end MySQL feels like.
+     *
+     * `sent` is its complement, for checking a run actually landed. Anything
+     * else — including an absent parameter — narrows nothing.
+     */
+    public function scopeSentState(Builder $query, ?string $state): Builder
+    {
+        return match (trim((string) $state)) {
+            'never' => $query->whereNull('last_sent_at'),
+            'sent'  => $query->whereNotNull('last_sent_at'),
+            default => $query,
+        };
+    }
+
+    /**
+     * A query-string value as a trimmed string, or null when there is nothing
+     * to filter by.
+     *
+     * Non-scalar is rejected rather than cast: `?last_sent_from[]=x` arrives as
+     * an array, and `(string) []` is a PHP error, not an empty filter.
+     */
+    private static function momentString(mixed $value): ?string
+    {
+        if (! is_scalar($value) || trim((string) $value) === '') {
+            return null;
+        }
+
+        return trim((string) $value);
     }
 
     /**
