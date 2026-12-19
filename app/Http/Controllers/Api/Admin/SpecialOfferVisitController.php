@@ -215,26 +215,60 @@ class SpecialOfferVisitController extends Controller
             $query->minOpens($minOpens);
         }
 
-        if ($request->boolean('has_ipv6')) {
-            $query->whereHas('ips', static fn (Builder $ip): Builder => $ip->where('ip_version', 6));
-        }
-
-        if ($country = $request->query('country_code')) {
-            $query->whereHas('ips', static fn (Builder $ip): Builder => $ip->where('country_code', strtoupper((string) $country)));
-        }
-
-        if ($type = $request->query('ip_type')) {
-            $query->whereHas('ips', static fn (Builder $ip): Builder => $ip->where('type', $type));
-        }
-
         /*
-         * IP SEARCH ACROSS EVERY TYPE, which is the point of the second table.
-         * Searching `primary_ip` alone would miss an address that only ever
-         * appeared in an X-Forwarded-For chain or as a client probe — exactly
-         * the addresses an operator is looking for when they search at all.
+         * THE FOUR ADDRESS FILTERS DESCRIBE **ONE** ADDRESS, NOT FOUR.
+         *
+         * Country, Seen as, IP contains and Has IPv6 are all predicates on a
+         * row of `special_offer_visit_ips`, and a visit has SEVERAL of those —
+         * the address Laravel saw (`remote_addr`), the one the site stated
+         * (`site_reported`), and the client's own probe. Asked as four
+         * separate whereHas clauses they meant "this visit has SOME address in
+         * GB, and SOME address of type site_reported, and SOME address
+         * containing 203.0.113" — three different rows, happily.
+         *
+         * That made "Seen as" almost inert in combination: every visit carries
+         * a `remote_addr` row and a `site_reported` row, so adding the filter
+         * to any other one changed nothing. Measured before this change:
+         * `ip_type=remote_addr` alone matched 16 of 16 visits, and
+         * `ip + ip_type` matched exactly what `ip` matched alone.
+         *
+         * One whereHas instead, so every predicate lands on the SAME address.
+         * "Seen as: site_reported + Country: GB" now asks the question this
+         * screen exists for — is the address the SITE reported in GB — rather
+         * than "is anything about this visit British".
+         *
+         * Each filter on its own behaves exactly as before: one predicate in
+         * the same subquery is the same query it always was.
+         *
+         * Searching `primary_ip` instead of this table would miss an address
+         * that only ever appeared in an X-Forwarded-For chain or as a client
+         * probe — exactly the addresses an operator searches for.
          */
-        if ($search = trim((string) $request->query('ip', ''))) {
-            $query->whereHas('ips', static fn (Builder $ip): Builder => $ip->where('ip', 'like', "%{$search}%"));
+        $country = trim((string) $request->query('country_code', ''));
+        $type    = trim((string) $request->query('ip_type', ''));
+        $search  = trim((string) $request->query('ip', ''));
+        $ipv6    = $request->boolean('has_ipv6');
+
+        if ($country !== '' || $type !== '' || $search !== '' || $ipv6) {
+            $query->whereHas('ips', static function (Builder $ip) use ($country, $type, $search, $ipv6): Builder {
+                if ($country !== '') {
+                    $ip->where('country_code', strtoupper($country));
+                }
+
+                if ($type !== '') {
+                    $ip->where('type', $type);
+                }
+
+                if ($search !== '') {
+                    $ip->where('ip', 'like', "%{$search}%");
+                }
+
+                if ($ipv6) {
+                    $ip->where('ip_version', 6);
+                }
+
+                return $ip;
+            });
         }
 
         return $query;
