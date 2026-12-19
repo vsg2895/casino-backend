@@ -6,7 +6,6 @@ namespace App\Mail;
 
 use App\Mail\Concerns\HasSenderOverride;
 use App\Mail\Contracts\SenderOverridable;
-use App\Services\Mail\Transport\SendgridClickTrackingClient;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\{Content, Envelope, Address, Headers};
@@ -60,22 +59,30 @@ class PromotionEmail extends Mailable implements SenderOverridable
      * "Unsubscribe" button that opts the recipient out with a single POST.
      */
     /**
-     * One-click unsubscribe, plus the marker that keeps SendGrid's hands off
-     * the offer's links — the same reason as on
-     * {@see PostVerificationPromotionEmail::headers()}, which has the full note:
-     * the branded click domain `url7462.winpalack.com` serves a `*.sendgrid.net`
-     * certificate, so iOS Safari blocks every rewritten link outright.
+     * One-click unsubscribe only.
+     *
+     * NO click-tracking marker here, deliberately (owner's call, 2026-12-18).
+     * This stream goes out over the operator's own SMTP server
+     * (`MAIL_ADMIN_MAILER=smtp`, `mail.dotoperatingauthority.com`), where
+     * SendGrid never sees the message and rewrites nothing — so the marker
+     * bought no protection and only added an inert `X-` header to every
+     * delivered email.
+     *
+     * The one case it would have covered: a schedule switched to a stored
+     * SendGrid key in the admin. Then SendGrid rewrites these links to the
+     * branded click domain, which serves a `*.sendgrid.net` certificate and is
+     * blocked outright by iOS Safari — see
+     * {@see PostVerificationPromotionEmail::headers()} for the full diagnosis.
+     * If that switch is ever made, put the marker back.
      */
     public function headers(): Headers
     {
-        $text = [SendgridClickTrackingClient::DISABLE_HEADER => 'disabled'];
-
-        if ($this->oneClickUrl !== '') {
-            $text['List-Unsubscribe'] = '<' . $this->oneClickUrl . '>';
-            $text['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
-        }
-
-        return new Headers(text: $text);
+        return new Headers(
+            text: $this->oneClickUrl === '' ? [] : [
+                'List-Unsubscribe'      => '<' . $this->oneClickUrl . '>',
+                'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click',
+            ],
+        );
     }
 
     public function content(): Content
