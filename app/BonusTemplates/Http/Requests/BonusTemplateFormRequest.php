@@ -6,6 +6,7 @@ namespace App\BonusTemplates\Http\Requests;
 
 use App\BonusTemplates\Http\Requests\Concerns\ValidatesMessageBlocks;
 use App\BonusTemplates\Models\BonusTemplate;
+use App\BonusTemplates\Services\BonusRows;
 use App\BonusTemplates\Services\BonusSnapshot;
 use App\Models\Casino;
 use Illuminate\Contracts\Validation\Validator;
@@ -107,6 +108,8 @@ abstract class BonusTemplateFormRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $v): void {
+            $this->refuseEmptyingALiveList($v);
+
             if ($this->effectiveScope() !== BonusTemplate::SCOPE_SELECTED) {
                 return;
             }
@@ -124,6 +127,48 @@ abstract class BonusTemplateFormRequest extends FormRequest
                 );
             }
         });
+    }
+
+    /**
+     * A RUNNING multi-bonus campaign may not be saved with an empty offer list.
+     *
+     * Activation already refuses an empty list, but activation happens once and
+     * this is the other way in: a campaign that is already sending, saved with
+     * its last row deleted, would keep mailing the list a heading and a footer
+     * with nothing between them. Nobody would see that until it arrived.
+     *
+     * Only for a LIVE campaign. A paused one is a draft, and emptying the list
+     * while rewriting it is a perfectly ordinary thing to do.
+     */
+    private function refuseEmptyingALiveList(Validator $v): void
+    {
+        $template = $this->template();
+
+        if ($template === null || ! $template->is_active) {
+            return;
+        }
+
+        $layout = $this->input('layout');
+        $effective = is_string($layout) && $layout !== '' ? $layout : $template->layout;
+
+        if ($effective !== BonusTemplate::LAYOUT_MULTI) {
+            return;
+        }
+
+        // Absent means "leave the stored list alone", so only a submitted list
+        // can empty one.
+        if (! $this->has('bonus_rows')) {
+            return;
+        }
+
+        $rows = BonusRows::resolve((array) $this->input('bonus_rows', []), (int) $template->site_id);
+
+        if ($rows === []) {
+            $v->errors()->add(
+                'bonus_rows',
+                'This campaign is running, so it needs at least one offer. Pause it first if you want to empty the list.',
+            );
+        }
     }
 
     /** The scope this save will end up with: the submitted one, else the stored one. */

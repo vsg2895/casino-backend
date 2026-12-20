@@ -51,6 +51,43 @@ trait ValidatesMessageBlocks
 
             'secondary_text' => ['nullable', 'string', 'max:65000'],
 
+            // ── The multi-casino layout ─────────────────────────────────────
+            //
+            // Validated HERE, in the shared trait, for the reason the class
+            // note gives: the preview pane posts the same body the save does,
+            // and a pane that refuses to render a row the save would accept is
+            // worse than no pane.
+            //
+            // Nothing here is required. A row is dropped by
+            // {@see \App\BonusTemplates\Services\BonusRows} when it has nothing
+            // to say, so a half-typed row costs a 422 at no point.
+            'layout'     => ['nullable', Rule::in(BonusTemplate::LAYOUTS)],
+            'bonus_rows' => ['nullable', 'array', 'max:' . BonusTemplate::MAX_BONUS_ROWS],
+
+            // The casino is not restricted to the ACTIVE ones by a rule: the
+            // resolver looks a row's casino up in the selectable set and leaves
+            // the operator's own name, logo and link when it finds nothing, so
+            // a switched-off casino degrades the row instead of refusing the
+            // save of eleven others beside it.
+            'bonus_rows.*.casino_id'   => ['nullable', 'integer', 'exists:casinos,id'],
+            'bonus_rows.*.casino_name' => ['nullable', 'string', 'max:120'],
+            'bonus_rows.*.logo_url'    => ['nullable', 'string', 'max:2048'],
+            'bonus_rows.*.button_text' => ['nullable', 'string', 'max:40'],
+            // A plain string, never the `url` rule — affiliate targets carry
+            // tracking macros and `{{placeholders}}` that `url` rejects.
+            'bonus_rows.*.button_url'  => ['nullable', 'string', 'max:2048'],
+
+            'bonus_rows.*.lines'        => ['nullable', 'array', 'max:' . BonusTemplate::MAX_ROW_LINES],
+            // Short enough to sit beside a 72px logo without wrapping three
+            // times, and long enough for "Valid for up to €10.000".
+            'bonus_rows.*.lines.*.text' => ['nullable', 'string', 'max:120'],
+            // An emoji is several bytes and up to four code points with a
+            // variation selector and a zero-width joiner, so this is generous
+            // on purpose.
+            'bonus_rows.*.lines.*.icon' => ['nullable', 'string', 'max:16'],
+
+            'row_button_text' => ['nullable', 'string', 'max:40'],
+
             // ── Parity with the after-verification promotion ────────────────
             // Every rule below mirrors that template's own, for the reason in
             // the class note: copy moved between the two features must not be
@@ -137,7 +174,10 @@ trait ValidatesMessageBlocks
     {
         $rules = [];
 
-        foreach ([...BonusTemplate::COLOR_FIELDS, 'intro_text_background_color'] as $field) {
+        // `row_tile_color` rides along although it has no branding counterpart:
+        // it is still a colour the operator picks, and the one place the format
+        // is enforced should be the one place.
+        foreach ([...BonusTemplate::COLOR_FIELDS, 'intro_text_background_color', 'row_tile_color'] as $field) {
             // `#rgb`, `#rrggbb` or `#rrggbbaa` — the three forms the admin's
             // colour input can produce. Anything else is a paste from a design
             // tool and is rejected loudly rather than rendered as broken CSS.

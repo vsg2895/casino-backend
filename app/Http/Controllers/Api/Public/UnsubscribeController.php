@@ -110,6 +110,31 @@ class UnsubscribeController extends Controller
                         (int) $send->bonus_template_id,
                         $send->source_site_id === null ? null : (int) $send->source_site_id,
                     );
+                } else {
+                    /*
+                     * A campaign with no ONE casino — the multi-bonus layout,
+                     * which advertises a list of them, or a hand-written
+                     * campaign with no casino attached at all.
+                     *
+                     * The narrow opt-out cannot express this: there is no
+                     * single brand to stop, and recording nothing would be an
+                     * unsubscribe link that silently did nothing while the
+                     * endpoint answered "ok" — the one outcome this whole path
+                     * exists to prevent, and the one that turns the next
+                     * message into a spam report.
+                     *
+                     * So it falls back to the GLOBAL gate, which is what the
+                     * link promises in a message about six brands: no more
+                     * marketing mail to this address, on any site.
+                     * `Unsubscribe::hasAny()` is global, so the site recorded
+                     * here is attribution — the site they signed up to when we
+                     * know it, else the brand that mailed them.
+                     */
+                    Unsubscribe::record(
+                        (int) ($send->source_site_id ?? $send->branding_site_id),
+                        (string) $send->email,
+                        Unsubscribe::TYPE_PROMOTION,
+                    );
                 }
 
                 return response()->json(['ok' => true]);

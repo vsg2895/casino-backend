@@ -12,6 +12,7 @@ use App\BonusTemplates\Http\Requests\UpdateBonusTemplateRequest;
 use App\BonusTemplates\Http\Resources\CasinoOptionResource;
 use App\BonusTemplates\Http\Resources\BonusTemplateResource;
 use App\BonusTemplates\Models\BonusTemplate;
+use App\BonusTemplates\Services\BonusRows;
 use App\BonusTemplates\Services\BonusSnapshot;
 use App\BonusTemplates\Services\BonusTemplateEmailService;
 use App\BonusTemplates\Services\BonusTemplateTestSender;
@@ -142,6 +143,12 @@ class BonusTemplateController extends Controller
                 $this->casinoFor($data['casino_id'] ?? null),
                 (int) $data['site_id'],
             );
+            // The offer list of a multi campaign, frozen the same way — see
+            // {@see BonusRows}.
+            if ($template->isMulti()) {
+                $template->bonus_rows = $this->rowsFor($data, $template);
+            }
+
             $template->is_active = false;
             $template->save();
 
@@ -188,6 +195,28 @@ class BonusTemplateController extends Controller
                     $this->casinoFor($bonusTemplate->casino_id),
                     (int) $bonusTemplate->site_id,
                 );
+            }
+
+            /*
+             * The offer rows, re-frozen on every save of a multi campaign —
+             * unlike the snapshot above, which is only retaken when the casino
+             * changes.
+             *
+             * The difference is what each thing is. The snapshot is COPY, and
+             * re-reading it would rewrite words that have already reached half
+             * a list. A row's frozen part is its casino's NAME, LOGO and LINK:
+             * a stale link is a lost commission and a stale logo is a broken
+             * image, and an operator pressing Save is not asking to keep
+             * either. The lines themselves are theirs and are stored as sent.
+             *
+             * That also covers a brand change, which has to move every row's
+             * affiliate URL with it exactly as it moves the snapshot's.
+             *
+             * A campaign left on the single layout keeps whatever rows it had,
+             * so switching layout back and forth does not destroy the list.
+             */
+            if ($bonusTemplate->isMulti()) {
+                $bonusTemplate->bonus_rows = $this->rowsFor($data, $bonusTemplate);
             }
 
             $bonusTemplate->save();
@@ -506,7 +535,40 @@ class BonusTemplateController extends Controller
         $template->bonus_snapshot = $snapshot;
         $template->setRelation('site', Site::query()->findOrFail($data['site_id']));
 
+        /*
+         * The layout, and the rows under it.
+         *
+         * Set after construction rather than through the constructor because
+         * the preview must render the list the operator is typing RIGHT NOW,
+         * resolved exactly as a save would resolve it — same service, same
+         * brand, same link precedence. Anything else and the pane would show a
+         * message the campaign does not send.
+         */
+        $template->layout = (string) ($data['layout'] ?? BonusTemplate::LAYOUT_SINGLE);
+        $template->bonus_rows = $template->isMulti()
+            ? BonusRows::resolve((array) ($data['bonus_rows'] ?? []), (int) $data['site_id'])
+            : [];
+
         return $template;
+    }
+
+    /**
+     * One multi campaign's rows, frozen for this brand.
+     *
+     * Falls back to the STORED rows when the body carries none, so a
+     * PATCH-shaped save that sends only, say, the subject still re-resolves
+     * the list against the brand rather than emptying it.
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<array<string, mixed>>
+     */
+    private function rowsFor(array $data, BonusTemplate $template): array
+    {
+        $rows = array_key_exists('bonus_rows', $data)
+            ? (array) $data['bonus_rows']
+            : $template->rows();
+
+        return BonusRows::resolve($rows, (int) $template->site_id);
     }
 
     /**
@@ -519,6 +581,9 @@ class BonusTemplateController extends Controller
     {
         $fields = array_intersect_key($data, array_flip([
             'name',
+            // `bonus_rows` is deliberately NOT here: rows are frozen through
+            // BonusRows, never filled from the request body.
+            'layout',
             'site_id',
             'casino_id',
             'from_name',

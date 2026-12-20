@@ -21,6 +21,17 @@ class BonusTemplateResource extends JsonResource
             'name' => $this->name,
 
             /*
+             * Which SHAPE this campaign is: `single` (one casino, through the
+             * `{{bonus_*}}` placeholders) or `multi` (the offer list below).
+             *
+             * Coalesced rather than sent as stored: a campaign written before
+             * the column existed has no layout, and the editor binds a radio
+             * to this — null would select neither and the first save would
+             * send null back.
+             */
+            'layout' => $this->layout ?? BonusTemplate::LAYOUT_SINGLE,
+
+            /*
              * THE BRANDING SITE, and only that. It decides the from name, the
              * from address, the palette, the links and the footer. It does not
              * decide who receives the message — `recipient_scope` below does,
@@ -60,6 +71,15 @@ class BonusTemplateResource extends JsonResource
              * making the operator guess from the offer page.
              */
             'bonus_snapshot' => $this->bonus_snapshot ?? [],
+
+            /*
+             * The offer list of a multi campaign, as stored — every row with
+             * its frozen name, logo and link beside the lines the operator
+             * wrote, because the editor shows all of them.
+             *
+             * Always a list, never null: the screen iterates it.
+             */
+            'bonus_rows' => $this->rows(),
 
             /*
              * Whether the live offer has moved on since the snapshot was taken

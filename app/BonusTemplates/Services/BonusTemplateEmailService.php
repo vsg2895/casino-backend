@@ -193,6 +193,25 @@ final class BonusTemplateEmailService
             'affiliate_disclosure_text' => self::richToHtml($replace($template->affiliate_disclosure_text)),
         ];
 
+        /*
+         * The offer list, for the multi-casino layout only.
+         *
+         * `$offerUrl` is handed in as the last resort for a row whose casino
+         * has no link: on a multi campaign there is usually no `casino_id` at
+         * all, so that value is the branding row's CTA — which is at least a
+         * page of this brand's rather than a dead button.
+         */
+        $rowButton = trim($replace($template->row_button_text));
+
+        $rows = $template->isMulti()
+            ? BonusRows::render(
+                $template->rows(),
+                $replace,
+                $rowButton !== '' ? $rowButton : BonusTemplate::DEFAULT_ROW_BUTTON_TEXT,
+                $offerUrl,
+            )
+            : [];
+
         return new BonusTemplateEmail(
             subjectLine: $replace($template->subject),
             fromName: $replace($template->from_name),
@@ -210,6 +229,12 @@ final class BonusTemplateEmailService
             introBackgroundColor: trim((string) $template->intro_text_background_color) ?: null,
             unsubscribeLabel: self::unsubscribeLabel($template, $branding, $context),
             oneClickUrl: $oneClickUrl,
+            // Which middle the view draws, and the list it draws there.
+            layout: $template->isMulti() ? BonusTemplate::LAYOUT_MULTI : BonusTemplate::LAYOUT_SINGLE,
+            rows: $rows,
+            // Empty means NO tile, which is not the same as a black one — see
+            // the migration.
+            rowTileColor: trim((string) $template->row_tile_color) ?: null,
         );
     }
 

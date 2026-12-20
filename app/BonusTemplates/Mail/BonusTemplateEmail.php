@@ -87,6 +87,21 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
         public readonly string $unsubscribeLabel = 'Unsubscribe',
         /** One-click target. Empty leaves the RFC 8058 headers off entirely. */
         public readonly string $oneClickUrl = '',
+        /**
+         * Which middle to draw: `single` (one casino, through the
+         * `{{bonus_*}}` placeholders) or `multi` (the offer list below).
+         * Defaulted so every existing caller keeps the layout it had.
+         */
+        public readonly string $layout = 'single',
+        /**
+         * The offer list, already resolved — name, logo, link, label and the
+         * lines of terms. Empty under `single`, where it is not drawn at all.
+         *
+         * @var list<array{name: string, logo: string, url: string, button_text: string, lines: list<array{icon: string, text: string}>}>
+         */
+        public readonly array $rows = [],
+        /** The tile behind each logo. Null genuinely means "no tile". */
+        public readonly ?string $rowTileColor = null,
     ) {}
 
     public function envelope(): Envelope
@@ -117,10 +132,21 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
         ]);
     }
 
+    /**
+     * One mailable, two views.
+     *
+     * The layouts share their head, their footer, their palette and every
+     * block outside the middle, but the middle itself is a different
+     * document — a single offer told through placeholders, or a list of them.
+     * Branching inside one Blade would have meant two templates interleaved
+     * line by line, which is the shape nobody can edit safely.
+     */
     public function content(): Content
     {
         return new Content(
-            view: 'mail.bonus-template.offer',
+            view: $this->layout === 'multi'
+                ? 'mail.bonus-template.multi'
+                : 'mail.bonus-template.offer',
             with: [
                 'subject'          => $this->subjectLine,
                 'b'                => $this->blocks,
@@ -132,6 +158,9 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
                 'introBackground'  => $this->introBackgroundColor,
                 'unsubscribeUrl'   => $this->unsubscribeUrl,
                 'unsubscribeLabel' => $this->unsubscribeLabel,
+                // Drawn by the multi view only; the single one ignores them.
+                'rows'             => $this->rows,
+                'rowTileColor'     => $this->rowTileColor,
             ],
         );
     }

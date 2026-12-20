@@ -48,6 +48,47 @@ class BonusTemplate extends Model
     public const int MIN_DELAY_DAYS = 1;
 
     /**
+     * ONE casino, advertised through the `{{bonus_*}}` placeholders — the
+     * original shape, and the default for every campaign that existed before
+     * {@see LAYOUT_MULTI} was added.
+     */
+    public const string LAYOUT_SINGLE = 'single';
+
+    /**
+     * SEVERAL casinos, as a list of rows under the copy — a logo, the lines of
+     * terms an editor wrote, and a button, per casino.
+     *
+     * The schedule is identical: same brand, same audience, same delay after
+     * verification, same once-ever claim. Only the middle of the message
+     * differs, which is why this is a column and not a second feature.
+     */
+    public const string LAYOUT_MULTI = 'multi';
+
+    /** @var list<string> */
+    public const array LAYOUTS = [self::LAYOUT_SINGLE, self::LAYOUT_MULTI];
+
+    /**
+     * How many offers one message may carry, and how many lines each may have.
+     *
+     * Bounded because this is a 600px email, not a page: past a dozen offers
+     * nobody scrolls, and past five lines the ticket is taller than the logo
+     * beside it and the row stops reading as one thing.
+     */
+    public const int MAX_BONUS_ROWS = 12;
+
+    public const int MAX_ROW_LINES = 5;
+
+    /**
+     * What a row's button says when neither the row nor the campaign names a
+     * label.
+     *
+     * A button with no words is a dead control, so this one default IS
+     * invented — and it is the only one in the feature. Everything else that
+     * is missing renders as nothing at all.
+     */
+    public const string DEFAULT_ROW_BUTTON_TEXT = 'Play here';
+
+    /**
      * The message blocks, in the order the email renders them.
      *
      * The same structure the post-verification promotion uses, and declared
@@ -82,6 +123,16 @@ class BonusTemplate extends Model
         'secondary_text',
         'disclaimer_text',
         'responsible_notice_text',
+        /*
+         * The multi-casino layout's two presentation fields. Here rather than
+         * beside `bonus_rows` because these ARE message copy and chrome — the
+         * rows themselves are frozen content and are written like
+         * `bonus_snapshot`, never filled from a form.
+         *
+         * Harmless under the single layout, which draws neither.
+         */
+        'row_button_text',
+        'row_tile_color',
         // Footer
         'footer_tagline',
         'footer_links',
@@ -212,9 +263,20 @@ class BonusTemplate extends Model
 
     protected $fillable = [
         'name',
+        // Which middle the renderer draws. Not a message block: it decides the
+        // VIEW, and the editor picks it once when the campaign is created.
+        'layout',
         'site_id',
         'casino_id',
         'bonus_snapshot',
+        /*
+         * The offer list of a `multi` campaign — frozen, exactly like
+         * `bonus_snapshot` beside it, and written only by
+         * {@see \App\BonusTemplates\Services\BonusRows::resolve()}. The
+         * controller's own column whitelist does not carry it, so a request
+         * cannot post rows straight into the row.
+         */
+        'bonus_rows',
         'from_name',
         'from_email',
         // Every editable block, typography value, colour and the hidden-block
@@ -234,6 +296,7 @@ class BonusTemplate extends Model
     {
         return [
             'bonus_snapshot'         => 'array',
+            'bonus_rows'             => 'array',
             'offer_terms'            => 'array',
             'footer_links'           => 'array',
             'hidden_blocks'          => 'array',
@@ -278,6 +341,38 @@ class BonusTemplate extends Model
         }
 
         return $flags;
+    }
+
+    /**
+     * Does this campaign carry a LIST of casinos rather than one?
+     *
+     * Read as "multi, or anything that is not multi" rather than against both
+     * constants: a row written before the column existed has no layout at all,
+     * and that row is a single-casino campaign.
+     */
+    public function isMulti(): bool
+    {
+        return $this->layout === self::LAYOUT_MULTI;
+    }
+
+    /**
+     * The offer rows, as stored — always a list, each entry an array.
+     *
+     * Guarded rather than trusted: the column is JSON, and a hand-edited row
+     * that is a string or a number must not reach the renderer as one.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function rows(): array
+    {
+        if (! $this->isMulti()) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            (array) ($this->bonus_rows ?? []),
+            static fn (mixed $row): bool => is_array($row),
+        ));
     }
 
     /** The BRANDING site — from name, from address, links, footer. Not recipients. */
@@ -355,6 +450,19 @@ class BonusTemplate extends Model
 
         if ($this->site === null) {
             $blockers[] = 'Its branding site no longer exists.';
+        }
+
+        /*
+         * A multi-casino campaign with no offers in it.
+         *
+         * This one IS a blocker where a missing bonus is not: the single
+         * layout still renders a heading, a banner and a ticket with empty
+         * placeholders, but the whole middle of this layout is the list — an
+         * empty list is chrome wrapped around nothing, and nobody would see
+         * that in the campaign list until the first send went out.
+         */
+        if ($this->isMulti() && $this->rows() === []) {
+            $blockers[] = 'It is a multi-bonus campaign but has no offers in it yet.';
         }
 
         /*

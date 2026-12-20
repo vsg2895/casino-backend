@@ -51,6 +51,16 @@ class CasinoOptionResource extends JsonResource
                 'image_path'   => $this->image_path,
             ]),
 
+            /*
+             * The SQUARE mark, for the multi-casino layout's logo tile — the
+             * opposite preference to the banner above, and deliberately so: a
+             * 600-wide banner letterboxed into a 72px tile is a sliver, and a
+             * square logo stretched across the top of an email is a blur.
+             */
+            'logo_image_url' => BonusImage::url($this->image_path) !== ''
+                ? BonusImage::url($this->image_path)
+                : BonusImage::url($this->banner_image),
+
             'active' => (bool) $this->active,
         ];
     }
