@@ -95,7 +95,28 @@ class SpecialOfferController extends Controller
             $offer = $this->baseQuery($site)->where('special_offers.slug', $slug)->firstOrFail();
             app(SiteContentResolver::class)->prime($site, [$offer]);
 
-            return (new SpecialOfferResource($offer))->resolve();
+            $payload = (new SpecialOfferResource($offer))->resolve();
+
+            /*
+             * The "Claim it in 3 steps" block, resolved for THIS offer on THIS
+             * site — heading plus three steps with {casino} and {code} already
+             * substituted.
+             *
+             * Only on show(), deliberately. The block renders on the detail
+             * page alone, so putting it in SpecialOfferResource would repeat
+             * the same nine strings on every card of every listing and inside
+             * every casino payload that nests an offer.
+             *
+             * An admin's edit reaches this through SiteClaimGuideObserver,
+             * which clears the site's `special-offers` caches — without it the
+             * new wording would wait out this hour-long entry.
+             */
+            $payload['claim_guide'] = $site->claimGuideOrDefault()->resolve(
+                $offer->casino?->name,
+                $offer->bonus_code,
+            );
+
+            return $payload;
         });
 
         return response()->json(['data' => $data]);
