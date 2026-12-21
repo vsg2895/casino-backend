@@ -35,7 +35,7 @@ use App\Http\Controllers\Api\Admin\SendgridKeyController;
 use App\Http\Controllers\Api\Admin\SendgridReceiverController;
 use App\Http\Controllers\Api\Admin\ScheduleSendHistoryController;
 use App\Http\Controllers\Api\Admin\SeoTemplateController;
-use App\Http\Controllers\Api\Admin\SiteClaimGuideController;
+use App\Http\Controllers\Api\Admin\OfferPageCopyController;
 use App\Http\Controllers\Api\Admin\SiteController;
 use App\Http\Controllers\Api\Admin\SiteRevalidationController;
 use App\Http\Controllers\Api\Admin\SiteEmailTemplateController;
@@ -188,14 +188,17 @@ Route::prefix('v1')->group(function () {
         Route::post('sites/{site}/seo-templates/preview', [SeoTemplateController::class, 'preview']);
 
         /*
-         * Per-site "Claim it in 3 steps" block on the offer page. Read and
-         * written as one set; DELETE clears every override and restores the
-         * wording the sites ship. The response carries the defaults alongside,
-         * which is what the form shows as placeholder text.
+         * Every editable string on this site's special-offer pages.
+         *
+         * `?casino=<id>` narrows the scope to one operator — BitStarz on this
+         * domain — and without it the scope is the site's own wording, which
+         * every casino with no row of its own inherits. PUT is PARTIAL (only
+         * the keys sent are touched, and a blank one deletes its row); DELETE
+         * clears the whole scope. A casino not attached to this site is a 404.
          */
-        Route::get('sites/{site}/claim-guide', [SiteClaimGuideController::class, 'show']);
-        Route::put('sites/{site}/claim-guide', [SiteClaimGuideController::class, 'update']);
-        Route::delete('sites/{site}/claim-guide', [SiteClaimGuideController::class, 'destroy']);
+        Route::get('sites/{site}/offer-page-copy', [OfferPageCopyController::class, 'show']);
+        Route::put('sites/{site}/offer-page-copy', [OfferPageCopyController::class, 'update']);
+        Route::delete('sites/{site}/offer-page-copy', [OfferPageCopyController::class, 'destroy']);
 
         // Per-site subscription email template
         Route::get('sites/{site}/email-template', [SiteEmailTemplateController::class, 'show']);

@@ -290,29 +290,6 @@ class Site extends Model
         );
     }
 
-    public function claimGuide(): HasOne
-    {
-        return $this->hasOne(SiteClaimGuide::class);
-    }
-
-    /**
-     * This site's "Claim it in 3 steps" wording, NEVER persisted on read.
-     *
-     * firstOrNew and not firstOrCreate, unlike the email templates above. A
-     * template has to exist before it can be sent; this block does not — every
-     * field falls back to SiteClaimGuide::DEFAULTS, so an unsaved instance
-     * renders the same page a saved all-empty one would. Writing a row from a
-     * public GET would also mean every offer page on a fresh site inserted on
-     * first render, which is a write on the read path for no gain.
-     *
-     * The returned model is therefore `exists === false` until an admin saves
-     * one. Callers must not assume a primary key.
-     */
-    public function claimGuideOrDefault(): SiteClaimGuide
-    {
-        return $this->claimGuide()->firstOrNew([]);
-    }
-
     public function forum(): HasOne
     {
         return $this->hasOne(SiteForum::class);

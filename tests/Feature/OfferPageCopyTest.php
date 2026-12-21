@@ -1,0 +1,222 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Models\Casino;
+use App\Models\OfferPageText;
+use App\Models\Site;
+use App\Models\SpecialOffer;
+use App\Support\OfferPageCopy;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Tests\Concerns\InteractsWithSites;
+use Tests\TestCase;
+
+/**
+ * Per-site and per-casino wording on the special-offer page.
+ *
+ * Two things are worth defending here, and neither is "an override shows up" —
+ * an operator sees that themselves within a minute:
+ *
+ *   1. AN UNTOUCHED KEY IS ABSENT. Each of the 14 sites that render this page
+ *      ships its own sentences, and the moment this API starts publishing a
+ *      canonical default for a key nobody set, every one of those sites is
+ *      flattened onto one voice. The regression would look like a feature.
+ *
+ *   2. SCOPES DO NOT BLEED. BitStarz's wording on this site must not reach
+ *      Winbolt on the same site, nor BitStarz on another site.
+ */
+class OfferPageCopyTest extends TestCase
+{
+    use InteractsWithSites;
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Cache::flush();
+    }
+
+    private function offerOn(Site $site, string $casinoName = 'Parabet', array $attrs = []): SpecialOffer
+    {
+        $casino = Casino::factory()->create(['name' => $casinoName]);
+        $casino->sites()->attach($site->id, ['affiliate_url' => 'https://x.test/go', 'active' => true]);
+
+        return SpecialOffer::factory()->for($casino)->create($attrs);
+    }
+
+    private function set(Site $site, ?Casino $casino, string $key, string $value): void
+    {
+        OfferPageText::create([
+            'site_id'   => $site->id,
+            'casino_id' => $casino?->id,
+            'key'       => $key,
+            'value'     => $value,
+        ]);
+    }
+
+    private function copy(Site $site, string $key, SpecialOffer $offer): array
+    {
+        return (array) $this->getJson($this->publicBase($site).'/special-offers/'.$offer->slug, $this->siteHeaders($key))
+            ->assertOk()
+            ->json('data.page_copy');
+    }
+
+    // ── Absence is the contract ───────────────────────────────────────────
+
+    public function test_a_site_with_no_overrides_publishes_nothing(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+
+        $this->assertSame([], $this->copy($site, $key, $this->offerOn($site)));
+    }
+
+    public function test_only_the_overridden_keys_are_published(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $this->set($site, null, 'about_heading', 'Why this bonus');
+
+        $this->assertSame(['about_heading' => 'Why this bonus'], $this->copy($site, $key, $this->offerOn($site)));
+    }
+
+    // ── Two levels of scope ───────────────────────────────────────────────
+
+    public function test_a_casino_override_beats_the_site_and_leaves_the_rest_inherited(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz');
+
+        $this->set($site, null, 'claim_heading', 'Three steps');
+        $this->set($site, null, 'terms_heading', 'The small print');
+        $this->set($site, $offer->casino, 'claim_heading', 'Three steps at BitStarz');
+
+        $copy = $this->copy($site, $key, $offer);
+
+        $this->assertSame('Three steps at BitStarz', $copy['claim_heading']);
+        $this->assertSame('The small print', $copy['terms_heading'], 'an unset key must still inherit the site');
+    }
+
+    public function test_one_casinos_wording_does_not_reach_another_on_the_same_site(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $bitstarz = $this->offerOn($site, 'BitStarz');
+        $winbolt = $this->offerOn($site, 'Winbolt');
+
+        $this->set($site, $bitstarz->casino, 'claim_heading', 'Only for BitStarz');
+
+        $this->assertSame('Only for BitStarz', $this->copy($site, $key, $bitstarz)['claim_heading']);
+        $this->assertArrayNotHasKey('claim_heading', $this->copy($site, $key, $winbolt));
+    }
+
+    public function test_one_sites_wording_does_not_reach_another(): void
+    {
+        [$siteA] = $this->siteWithKey();
+        [$siteB, $keyB] = $this->siteWithKey();
+        $this->set($siteA, null, 'about_heading', 'Only on site A');
+
+        $this->assertSame([], $this->copy($siteB, $keyB, $this->offerOn($siteB)));
+    }
+
+    // ── Tokens and the alternating pairs ──────────────────────────────────
+
+    public function test_tokens_are_substituted(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz', ['bonuses' => '100 Free Spins', 'min_deposit' => '€20']);
+
+        $this->set($site, null, 'review_link', 'Our {casino} verdict');
+        $this->set($site, null, 'claim_cta', 'Grab {bonus}');
+        $this->set($site, null, 'microcopy_deposit', 'From {min_deposit}');
+
+        $copy = $this->copy($site, $key, $offer);
+
+        $this->assertSame('Our BitStarz verdict', $copy['review_link']);
+        $this->assertSame('Grab 100 Free Spins', $copy['claim_cta']);
+        $this->assertSame('From €20', $copy['microcopy_deposit']);
+    }
+
+    public function test_an_offer_with_a_code_gets_the_code_step_as_step_three(): void
+    {
+        // The page never learns that a `code_step_*` key exists: the server
+        // publishes whichever variant applies under the one key it reads.
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz', ['bonus_code' => 'SPIN50']);
+
+        $this->set($site, null, 'step_three_title', 'It lands in your account');
+        $this->set($site, null, 'code_step_title', 'Paste {code} at the cashier');
+
+        $copy = $this->copy($site, $key, $offer);
+
+        $this->assertSame('Paste SPIN50 at the cashier', $copy['step_three_title']);
+        $this->assertArrayNotHasKey('code_step_title', $copy);
+    }
+
+    public function test_a_long_bonus_line_falls_back_to_the_short_claim_label(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz', [
+            'bonuses' => 'A bonus sentence far too long to sit inside a button without wrapping',
+        ]);
+
+        $this->set($site, null, 'claim_cta', 'Grab {bonus}');
+        $this->set($site, null, 'claim_cta_fallback', 'Go to {casino}');
+
+        $copy = $this->copy($site, $key, $offer);
+
+        $this->assertSame('Go to BitStarz', $copy['claim_cta']);
+        $this->assertArrayNotHasKey('claim_cta_fallback', $copy);
+    }
+
+    // ── Where it is and is not served ─────────────────────────────────────
+
+    public function test_the_listing_does_not_carry_the_copy(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $this->offerOn($site);
+        $this->set($site, null, 'about_heading', 'Why this bonus');
+
+        $rows = $this->getJson($this->publicBase($site).'/special-offers', $this->siteHeaders($key))
+            ->assertOk()
+            ->json('data');
+
+        $this->assertNotEmpty($rows);
+        $this->assertArrayNotHasKey('page_copy', $rows[0]);
+    }
+
+    public function test_an_edit_is_visible_immediately_despite_the_cache(): void
+    {
+        // Without OfferPageTextObserver the save waits out an hour-long cache
+        // entry, which an operator reads as "Save did not work".
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site);
+
+        $this->assertSame([], $this->copy($site, $key, $offer));
+
+        $this->set($site, null, 'about_heading', 'Why this bonus');
+
+        $this->assertSame('Why this bonus', $this->copy($site, $key, $offer)['about_heading']);
+    }
+
+    // ── The schema's own invariant ────────────────────────────────────────
+
+    public function test_a_site_cannot_hold_two_rows_for_the_same_key(): void
+    {
+        // The site-wide row carries a NULL casino_id, and a plain UNIQUE index
+        // does not constrain NULLs — which is why the index is on the generated
+        // `casino_scope` column instead. This is that index.
+        [$site] = $this->siteWithKey();
+        $this->set($site, null, 'about_heading', 'first');
+
+        $this->expectException(\Illuminate\Database\UniqueConstraintViolationException::class);
+        $this->set($site, null, 'about_heading', 'second');
+    }
+
+    public function test_every_catalogue_key_is_a_known_key(): void
+    {
+        foreach (array_keys(OfferPageCopy::CATALOGUE) as $key) {
+            $this->assertTrue(OfferPageCopy::isKey($key));
+        }
+    }
+}

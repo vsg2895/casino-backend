@@ -26,9 +26,9 @@ use App\Services\SiteContentResolver;
 use App\Services\VisitorIpResolver;
 use App\Models\CasinoSiteContent;
 use App\Models\SpecialOfferSiteContent;
-use App\Models\SiteClaimGuide;
+use App\Models\OfferPageText;
 use App\Observers\SiteContentObserver;
-use App\Observers\SiteClaimGuideObserver;
+use App\Observers\OfferPageTextObserver;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Connection;
@@ -276,9 +276,9 @@ class AppServiceProvider extends ServiceProvider
         // Per-site content overrides flush only their own site's caches.
         CasinoSiteContent::observe(SiteContentObserver::class);
         SpecialOfferSiteContent::observe(SiteContentObserver::class);
-        // The offer page's "Claim it in 3 steps" wording, same reasoning:
-        // per site, so only that site's offer caches go.
-        SiteClaimGuide::observe(SiteClaimGuideObserver::class);
+        // The offer page's editable copy, same reasoning: scoped to one site
+        // (and optionally one casino), so only that site's offer caches go.
+        OfferPageText::observe(OfferPageTextObserver::class);
 
         // Search index sync. Separate observers from CasinoObserver on purpose:
         // that one owns cache invalidation and Next.js revalidation, this one

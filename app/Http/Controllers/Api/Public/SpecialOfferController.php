@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\SpecialOfferResource;
 use App\Models\Site;
 use App\Models\SpecialOffer;
+use App\Support\OfferPageCopy;
 use App\Support\SiteCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -98,23 +99,24 @@ class SpecialOfferController extends Controller
             $payload = (new SpecialOfferResource($offer))->resolve();
 
             /*
-             * The "Claim it in 3 steps" block, resolved for THIS offer on THIS
-             * site — heading plus three steps with {casino} and {code} already
-             * substituted.
+             * The page's editable copy, resolved for THIS offer on THIS site:
+             * the casino's own wording over the site's, with every token
+             * substituted and the two alternating pairs already collapsed.
              *
-             * Only on show(), deliberately. The block renders on the detail
+             * ONLY KEYS SOMEBODY OVERRODE ARE PRESENT. An untouched string is
+             * absent, and the page falls back to the sentence it already
+             * ships — which is what lets 14 sites with 14 different voices
+             * adopt this without being flattened onto one. See OfferPageCopy.
+             *
+             * Only on show(), deliberately. This copy renders on the detail
              * page alone, so putting it in SpecialOfferResource would repeat
-             * the same nine strings on every card of every listing and inside
-             * every casino payload that nests an offer.
+             * it on every card of every listing.
              *
-             * An admin's edit reaches this through SiteClaimGuideObserver,
+             * An admin's edit reaches this through OfferPageTextObserver,
              * which clears the site's `special-offers` caches — without it the
              * new wording would wait out this hour-long entry.
              */
-            $payload['claim_guide'] = $site->claimGuideOrDefault()->resolve(
-                $offer->casino?->name,
-                $offer->bonus_code,
-            );
+            $payload['page_copy'] = OfferPageCopy::forOffer($site, $offer);
 
             return $payload;
         });
