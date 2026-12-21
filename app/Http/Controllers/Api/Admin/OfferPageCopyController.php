@@ -155,8 +155,11 @@ class OfferPageCopyController extends Controller
             'catalogue' => OfferPageCopy::CATALOGUE,
             // Keys that only exist at site scope, so the screen can hide them
             // when a casino is picked instead of offering fields that would be
-            // refused on save.
-            'listing_keys' => OfferPageCopy::LISTING_KEYS,
+            // refused on save. `listing_keys` is kept beside the wider set
+            // because a site deployed before the chrome keys existed still
+            // reads it; dropping it would 500 that admin build.
+            'listing_keys'   => OfferPageCopy::LISTING_KEYS,
+            'site_only_keys' => OfferPageCopy::SITE_ONLY_KEYS,
             // The picker's options: this site's attached casinos, plus a count
             // of how many strings each one has overridden, so an operator can
             // see at a glance which casinos have been tuned.

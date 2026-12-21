@@ -79,6 +79,7 @@ use App\Http\Controllers\Api\Public\WarmupUnsubscribeController;
 use App\Http\Controllers\Api\Public\NavigationController as PublicNavigationController;
 use App\Http\Controllers\Api\Public\RedirectController as PublicRedirectController;
 use App\Http\Controllers\Api\Public\NewsletterController as PublicNewsletterController;
+use App\Http\Controllers\Api\Public\SiteCopyController as PublicSiteCopyController;
 use App\Http\Controllers\Api\Public\SiteFeatureController;
 use App\Http\Controllers\Api\Public\SocialLinkController as PublicSocialLinkController;
 use App\Http\Controllers\Api\Public\SearchController as PublicSearchController;
@@ -843,6 +844,10 @@ Route::prefix('v1')->group(function () {
         // Which optional surfaces this site publishes. Advisory — it tells the
         // front end what to render; the endpoints below enforce it themselves.
         Route::get('features',                [SiteFeatureController::class, 'index']);
+
+        // The admin's wording for the header, newsletter bar and footer. Read
+        // by the ROOT LAYOUT, so it is site-wide and not under special-offers.
+        Route::get('site-copy',               [PublicSiteCopyController::class, 'index']);
 
         // The whole grid in one call: continents in order, each with its
         // countries — the front end renders headings and cards together.

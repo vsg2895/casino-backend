@@ -10,18 +10,31 @@ use App\Models\Site;
 use App\Models\SpecialOffer;
 
 /**
- * THE catalogue of editable strings on a special-offer page, and the one place
- * they are resolved.
+ * THE catalogue of editable strings on a site, and the one place they are
+ * resolved.
+ *
+ * It started as the special-offer page alone, which is what the class is still
+ * named after, and now covers three surfaces that are edited on one screen:
+ *
+ *   one offer's page   keyed by (site, casino) — see {@see forOffer()}
+ *   the offers listing keyed by site           — see {@see forListing()}
+ *   the site chrome    keyed by site           — see {@see forChrome()}
+ *
+ * the chrome being the header, the newsletter bar and the footer, which wrap
+ * every page on the site rather than belonging to any one of them.
  *
  * ── The rule that governs everything here ───────────────────────────────────
  *
  * A key is published ONLY when somebody actually overrode it. Not resolved to
- * a default and published — OMITTED. Each of the 14 sites that render this
- * page ships its own wording in its own `page.tsx`, and those sentences differ:
- * one says "View offer →", another "See the bonus". If this class published a
- * canonical default for an untouched key, every site would be flattened onto
- * one voice the moment the feature shipped, which is the opposite of "leave it
- * empty to keep what the page says now".
+ * a default and published — OMITTED. Every site in the network ships its own
+ * wording in its own `copy.ts` and `page.tsx`, and those sentences differ on
+ * purpose: one says "View offer →", another "See the bonus"; one footer reads
+ * "Explore", another "// explore". They are separate domains serving the same
+ * catalogue, and identical wording is what gets all but one of them suppressed
+ * as duplicate content. If this class published a canonical default for an
+ * untouched key, every site would be flattened onto one voice the moment the
+ * feature shipped, which is the opposite of "leave it empty to keep what the
+ * page says now".
  *
  * So the page does `copy.about_heading ?? 'About this offer'`, and the fallback
  * in that `??` is the site's own text. {@see DEFAULTS} is the CANONICAL
@@ -48,6 +61,8 @@ use App\Models\SpecialOffer;
  *   {bonus_type}  the bonus category, e.g. "Free Spins"; "offers" when absent
  *   {expires_at}  the offer's stated end date, or '' when it has none
  *   {site}        this site's name
+ *   {year}        NOT substituted here — the page does it, so an hour of cache
+ *                 cannot print last year into the first hour of January
  *
  * An unknown token is left alone rather than stripped: an operator who types
  * "{bonuses}" should see their own text and notice, not watch a word vanish.
@@ -286,13 +301,41 @@ final class OfferPageCopy
             'multiline' => false,
         ],
 
-        // ── The closing disclosure ──────────────────────────────────────────
+        // ── The closing disclosure on an OFFER page ─────────────────────────
+        /*
+         * ONE key for the whole closing line, not a bold lead plus a body.
+         *
+         * The line is markup on every site — a bold "18+ only." followed by
+         * prose that interpolates the site's own name — and the parts differ
+         * per site. Splitting it would mean an override of the second half
+         * rendering beside a first half it was not written against. Setting
+         * this REPLACES the entire line, bold lead included, which the label
+         * says out loud; leaving it empty keeps the page's own markup exactly
+         * as it is.
+         */
+        'footer_note' => [
+            'group' => 'Offer page footer',
+            'label' => 'Closing 18+ line (replaces the whole line, bold lead included)',
+            'default' => '18+ only. Gambling can be addictive — set limits and stop when it stops being fun. {site} earns a commission if you sign up through our links.',
+            'tokens' => ['{site}', '{casino}'],
+            'multiline' => true,
+        ],
+
+        /*
+         * ────────────────────────────────────────────────────────────────────
+         * EVERYTHING BELOW THIS LINE IS SITE SCOPE ONLY.
+         * ────────────────────────────────────────────────────────────────────
+         *
+         * The keys above describe ONE offer, so "BitStarz's wording" means
+         * something for them. The keys below describe the listing page and the
+         * header, newsletter bar and footer that wrap EVERY page on the site —
+         * surfaces that show many casinos at once, or no casino at all. A
+         * casino-scoped row for any of them would be wording that no page could
+         * ever read, so {@see SITE_ONLY_KEYS} and UpdateOfferPageCopyRequest
+         * refuse it with a 422 rather than storing it quietly.
+         */
+
         // ── The /special-offers LISTING page ────────────────────────────────
-        //
-        // SITE SCOPE ONLY. The listing shows many casinos' offers at once, so
-        // "BitStarz's wording" has no meaning there — a casino row for one of
-        // these keys would be wording no page could ever read. See
-        // LISTING_KEYS and the Form Request, which refuse it.
         'listing_title' => [
             'group' => 'Offers listing page',
             'label' => 'Page heading (H1)',
@@ -315,23 +358,235 @@ final class OfferPageCopy
             'multiline' => true,
         ],
 
+        // ── The header, on every page ───────────────────────────────────────
         /*
-         * ONE key for the whole closing line, not a bold lead plus a body.
-         *
-         * The line is markup on every site — a bold "18+ only." followed by
-         * prose that interpolates the site's own name — and the parts differ
-         * per site. Splitting it would mean an override of the second half
-         * rendering beside a first half it was not written against. Setting
-         * this REPLACES the entire line, bold lead included, which the label
-         * says out loud; leaving it empty keeps the page's own markup exactly
-         * as it is.
+         * Six of the sites draw a logo with no second line at all, and on
+         * those this field simply does nothing. That is the same bargain the
+         * rest of the catalogue already makes — `sticky_cta` does nothing on
+         * the sites with no sticky bar — and the alternative, a per-site
+         * catalogue, would mean the admin had to know each site's markup.
          */
-        'footer_note' => [
-            'group' => 'Footer',
-            'label' => 'Closing 18+ line (replaces the whole line, bold lead included)',
-            'default' => '18+ only. Gambling can be addictive — set limits and stop when it stops being fun. {site} earns a commission if you sign up through our links.',
-            'tokens' => ['{site}', '{casino}'],
+        'logo_tagline' => [
+            'group' => 'Header & navigation',
+            'label' => 'Line under the logo (sites whose logo has no second line ignore this)',
+            'default' => 'Casino rankings & bonuses',
+            'tokens' => ['{site}'],
+            'multiline' => false,
+        ],
+        /*
+         * The three menu items, by their DESTINATION rather than their words.
+         *
+         * `nav_offers` is "Bonuses" on most sites and "Special Offers" on
+         * winpalack, because the pages behind them are not quite the same
+         * thing. Keying on the label would make the override stop matching the
+         * day somebody edits copy.ts; keying on /special-offers cannot.
+         */
+        'nav_casinos' => [
+            'group' => 'Header & navigation',
+            'label' => 'Menu item — Casinos',
+            'default' => 'Casinos',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'nav_offers' => [
+            'group' => 'Header & navigation',
+            'label' => 'Menu item — the offers page (hidden while the site has no offers)',
+            'default' => 'Bonuses',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'nav_categories' => [
+            'group' => 'Header & navigation',
+            'label' => 'Menu item — Categories',
+            'default' => 'Categories',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'nav_all_casinos' => [
+            'group' => 'Header & navigation',
+            'label' => 'First row of the Casinos dropdown',
+            'default' => 'All Casinos',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'nav_all_offers' => [
+            'group' => 'Header & navigation',
+            'label' => 'First row of the offers dropdown',
+            'default' => 'All Offers',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+
+        // ── The newsletter bar ──────────────────────────────────────────────
+        'newsletter_title' => [
+            'group' => 'Newsletter bar',
+            'label' => 'Heading',
+            'default' => 'Get the best bonuses first.',
+            'tokens' => ['{site}'],
+            'multiline' => false,
+        ],
+        'newsletter_subtitle' => [
+            'group' => 'Newsletter bar',
+            'label' => 'Line under the heading',
+            'default' => 'New offers and changed terms, once a week.',
+            'tokens' => ['{site}'],
             'multiline' => true,
+        ],
+        'newsletter_placeholder' => [
+            'group' => 'Newsletter bar',
+            'label' => 'Placeholder inside the email field',
+            'default' => 'your@email.com',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        /*
+         * The field's ACCESSIBLE NAME, which is not the placeholder above it.
+         * A placeholder disappears on the first keystroke, so this is the only
+         * name the field has once somebody starts typing. Leaving it empty here
+         * keeps the site's own, which is never blank — an unnamed input is a
+         * WCAG failure, so this override replaces a name, it cannot remove one.
+         */
+        'newsletter_email_label' => [
+            'group' => 'Newsletter bar',
+            'label' => 'Accessible name of the email field (screen readers)',
+            'default' => 'Email address',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'newsletter_button' => [
+            'group' => 'Newsletter bar',
+            'label' => 'Button',
+            'default' => 'Subscribe',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'newsletter_checking' => [
+            'group' => 'Newsletter bar',
+            'label' => 'Button while the address is being checked',
+            'default' => 'Checking…',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        /*
+         * The two success messages are NOT interchangeable, and the difference
+         * is not cosmetic. This is a double opt-in list: when the site is
+         * sending, an unconfirmed subscriber never hears from it again, so the
+         * message has to send people to their inbox — and to spam, which is
+         * where a first message from a new sender usually lands. When the
+         * site's sending is switched off in the admin, no mail is coming at
+         * all, and promising an inbox is worse than collecting nothing.
+         */
+        'newsletter_success' => [
+            'group' => 'Newsletter bar',
+            'label' => 'After signing up — when a confirmation email is on its way',
+            'default' => 'Nearly there — check your inbox and confirm your address to finish. If nothing arrives, it may be sitting in spam or junk.',
+            'tokens' => ['{site}'],
+            'multiline' => true,
+        ],
+        'newsletter_success_no_email' => [
+            'group' => 'Newsletter bar',
+            'label' => 'After signing up — when this site sends no confirmation email',
+            'default' => 'You are on the list. We are not sending confirmation emails from this site at the moment.',
+            'tokens' => ['{site}'],
+            'multiline' => true,
+        ],
+        'newsletter_error' => [
+            'group' => 'Newsletter bar',
+            'label' => 'When the sign-up fails',
+            'default' => 'That did not send. Please try again.',
+            'tokens' => [],
+            'multiline' => true,
+        ],
+
+        // ── The footer, on every page ───────────────────────────────────────
+        'footer_tagline' => [
+            'group' => 'Site footer',
+            'label' => 'Blurb under the logo',
+            'default' => 'Independent casino rankings. We may earn a commission from links on this site; it never changes a placement.',
+            'tokens' => ['{site}'],
+            'multiline' => true,
+        ],
+        'footer_follow_us' => [
+            'group' => 'Site footer',
+            'label' => 'Heading over the social icons (hidden while the site has no social links)',
+            'default' => 'Follow us',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'footer_explore_heading' => [
+            'group' => 'Site footer',
+            'label' => 'Link column heading — Explore',
+            'default' => 'Explore',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'footer_legal_heading' => [
+            'group' => 'Site footer',
+            'label' => 'Link column heading — Legal',
+            'default' => 'Legal',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'footer_policies_heading' => [
+            'group' => 'Site footer',
+            'label' => 'Link column heading — Policies',
+            'default' => 'Policies',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'footer_cookie_settings' => [
+            'group' => 'Site footer',
+            'label' => 'Cookie settings link (reopens the consent banner)',
+            'default' => 'Cookie Settings',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        /*
+         * The 18+ panel, split in two because the markup is: a bold lead and
+         * then the sentence, in separate elements on every site. That is the
+         * opposite call to `footer_note` above, and the reason is the same one
+         * — follow the markup. Here the two parts ARE two elements, so two
+         * keys let an operator change the lead without rewriting the sentence.
+         */
+        'footer_responsibly_lead' => [
+            'group' => 'Site footer',
+            'label' => '18+ panel — the bold lead',
+            'default' => 'Gamble responsibly.',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'footer_disclaimer' => [
+            'group' => 'Site footer',
+            'label' => '18+ panel — the sentence after it',
+            'default' => 'Gambling is for adults aged 18 or over and carries real financial risk. Set deposit limits, never chase losses, and only stake what you can afford to lose.',
+            'tokens' => ['{site}'],
+            'multiline' => true,
+        ],
+        /*
+         * {year} is the ONE token this class does not substitute — the page
+         * does, at render. A response is cached for an hour, so a server-side
+         * year would go on printing the old one into the first hour of every
+         * January. The page already knows the date it is rendering on.
+         */
+        'footer_copyright' => [
+            'group' => 'Site footer',
+            'label' => 'Copyright line',
+            'default' => '© {year} {site}. All rights reserved.',
+            'tokens' => ['{year}', '{site}'],
+            'multiline' => false,
+        ],
+        /*
+         * A REGISTERED POSTAL ADDRESS, not a slogan. Mailbox providers and the
+         * gambling affiliate compliance checks both look for one, and it has to
+         * match the address the email templates use. Left empty, the footer
+         * omits the whole <address> element rather than printing a blank one.
+         */
+        'footer_postal_address' => [
+            'group' => 'Site footer',
+            'label' => 'Registered postal address, beside the copyright',
+            'default' => '',
+            'tokens' => [],
+            'multiline' => false,
         ],
     ];
 
@@ -357,9 +612,102 @@ final class OfferPageCopy
      */
     public const array LISTING_KEYS = ['listing_title', 'listing_intro', 'listing_empty'];
 
+    /**
+     * Keys that belong to the SITE CHROME — the header, the newsletter bar and
+     * the footer, which wrap every page rather than describing one offer.
+     *
+     * Site-scoped for the same reason as {@see LISTING_KEYS}: the footer under
+     * a BitStarz offer is the same footer as the one under a Winbolt offer and
+     * the one on the home page, so a casino-scoped row here could only ever be
+     * wording that never renders.
+     *
+     * @var list<string>
+     */
+    public const array CHROME_KEYS = [
+        'logo_tagline',
+        'nav_casinos',
+        'nav_offers',
+        'nav_categories',
+        'nav_all_casinos',
+        'nav_all_offers',
+        'newsletter_title',
+        'newsletter_subtitle',
+        'newsletter_placeholder',
+        'newsletter_email_label',
+        'newsletter_button',
+        'newsletter_checking',
+        'newsletter_success',
+        'newsletter_success_no_email',
+        'newsletter_error',
+        'footer_tagline',
+        'footer_follow_us',
+        'footer_explore_heading',
+        'footer_legal_heading',
+        'footer_policies_heading',
+        'footer_cookie_settings',
+        'footer_responsibly_lead',
+        'footer_disclaimer',
+        'footer_copyright',
+        'footer_postal_address',
+    ];
+
+    /**
+     * Every key that may only be stored against the site, never against one
+     * casino. The Form Request refuses the rest of the combination with a 422,
+     * {@see forOffer()} strips them, and the admin screen hides them under a
+     * casino scope so the 422 is a backstop rather than something an operator
+     * ever meets.
+     *
+     * @var list<string>
+     */
+    public const array SITE_ONLY_KEYS = [...self::LISTING_KEYS, ...self::CHROME_KEYS];
+
     public static function isListingKey(string $key): bool
     {
         return in_array($key, self::LISTING_KEYS, true);
+    }
+
+    public static function isChromeKey(string $key): bool
+    {
+        return in_array($key, self::CHROME_KEYS, true);
+    }
+
+    public static function isSiteOnlyKey(string $key): bool
+    {
+        return in_array($key, self::SITE_ONLY_KEYS, true);
+    }
+
+    /**
+     * What the header, newsletter bar and footer publish: the chrome keys
+     * somebody overrode on this site, with `{site}` substituted.
+     *
+     * Same contract as everything else here — an untouched key is ABSENT and
+     * the layout keeps its own wording. `{year}` is deliberately left standing
+     * for the page to replace; see the note on `footer_copyright`.
+     *
+     * `footer_postal_address` is the one key an operator may want to set to
+     * NOTHING, because a site with no registered address must print no
+     * <address> element at all. A blank value deletes the row everywhere else
+     * in this feature, which would mean "keep the site's own" — so a site that
+     * has an address compiled into copy.ts cannot be talked out of it here.
+     * That is a limit worth knowing, not a bug to route around: the address in
+     * copy.ts is the one the email templates use, and silently blanking it on
+     * the site alone would put the two out of step.
+     *
+     * @return array<string, string>
+     */
+    public static function forChrome(Site $site): array
+    {
+        $stored = self::stored($site, null);
+        $out = [];
+
+        foreach (self::CHROME_KEYS as $key) {
+            if (isset($stored[$key])) {
+                $out[$key] = strtr($stored[$key], ['{site}' => (string) $site->name]);
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -491,9 +839,10 @@ final class OfferPageCopy
             }
         }
 
-        foreach ([...self::INTERNAL_KEYS, ...self::LISTING_KEYS] as $key) {
-            // The listing keys belong to a different page; publishing them in
-            // an offer's payload would invite a page to render the wrong one.
+        foreach ([...self::INTERNAL_KEYS, ...self::SITE_ONLY_KEYS] as $key) {
+            // The site-only keys belong to the listing page or to the chrome
+            // around every page; publishing them in ONE offer's payload would
+            // invite that page to render the wrong one.
             unset($overrides[$key]);
         }
 

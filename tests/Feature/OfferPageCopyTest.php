@@ -278,6 +278,103 @@ class OfferPageCopyTest extends TestCase
         $this->assertSame(0, OfferPageText::where('key', 'listing_title')->count());
     }
 
+    // ── The site chrome: header, newsletter bar, footer ───────────────────
+
+    public function test_the_chrome_endpoint_is_empty_until_something_is_set(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+
+        $this->getJson($this->publicBase($site).'/site-copy', $this->siteHeaders($key))
+            ->assertOk()
+            ->assertExactJson(['data' => []]);
+    }
+
+    public function test_the_chrome_endpoint_carries_only_chrome_keys(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $this->set($site, null, 'footer_copyright', '© {year} {site}. Every right reserved.');
+        $this->set($site, null, 'listing_title', 'All bonuses');
+        $this->set($site, null, 'about_heading', 'Why this bonus');
+
+        $copy = (array) $this->getJson($this->publicBase($site).'/site-copy', $this->siteHeaders($key))
+            ->assertOk()
+            ->json('data');
+
+        // {site} is substituted here; {year} deliberately is NOT — see the
+        // catalogue note, the page replaces it so an hour of cache cannot
+        // print last year's into January.
+        $this->assertSame(
+            ['footer_copyright' => '© {year} '.$site->name.'. Every right reserved.'],
+            $copy,
+        );
+    }
+
+    public function test_the_offer_payload_never_carries_chrome_keys(): void
+    {
+        // The footer under one offer is the footer under every page; publishing
+        // it per offer would invite an offer page to render its own chrome.
+        [$site, $key] = $this->siteWithKey();
+        $this->set($site, null, 'footer_disclaimer', 'Please play within your means.');
+
+        $this->assertSame([], $this->copy($site, $key, $this->offerOn($site)));
+    }
+
+    public function test_the_listing_endpoint_never_carries_chrome_keys(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $this->set($site, null, 'nav_casinos', 'Operators');
+
+        $this->getJson($this->publicBase($site).'/special-offers/page-copy', $this->siteHeaders($key))
+            ->assertOk()
+            ->assertExactJson(['data' => []]);
+    }
+
+    public function test_a_chrome_key_cannot_be_saved_for_one_casino(): void
+    {
+        // The header and footer wrap every page on the site, so there is no
+        // casino whose wording they could be.
+        [$site] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz');
+        $this->actingAsAdmin();
+
+        $this->putJson(
+            "/api/v1/admin/sites/{$site->id}/offer-page-copy?casino={$offer->casino_id}",
+            ['texts' => ['footer_tagline' => 'BitStarz only']],
+        )->assertStatus(422);
+
+        $this->assertSame(0, OfferPageText::where('key', 'footer_tagline')->count());
+    }
+
+    public function test_a_casino_scoped_chrome_row_never_reaches_the_chrome_endpoint(): void
+    {
+        /*
+         * The Form Request refuses this combination, so it can only arrive by
+         * a direct write. It is still asserted, because forChrome() reads the
+         * SITE scope and nothing else — the guarantee has to hold even when a
+         * row exists that the API would not have accepted.
+         */
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz');
+        $this->set($site, $offer->casino, 'footer_tagline', 'BitStarz only');
+
+        $this->getJson($this->publicBase($site).'/site-copy', $this->siteHeaders($key))
+            ->assertOk()
+            ->assertExactJson(['data' => []]);
+    }
+
+    public function test_every_site_only_key_is_a_real_catalogue_key(): void
+    {
+        // A typo here would silently stop refusing that key at casino scope.
+        foreach (OfferPageCopy::SITE_ONLY_KEYS as $key) {
+            $this->assertTrue(OfferPageCopy::isKey($key), "[{$key}] is not in the catalogue.");
+        }
+
+        $this->assertSame(
+            OfferPageCopy::SITE_ONLY_KEYS,
+            array_values(array_unique(OfferPageCopy::SITE_ONLY_KEYS)),
+        );
+    }
+
     // ── The schema's own invariant ────────────────────────────────────────
 
     public function test_a_site_cannot_hold_two_rows_for_the_same_key(): void

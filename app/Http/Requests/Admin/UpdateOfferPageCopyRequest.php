@@ -8,7 +8,7 @@ use App\Support\OfferPageCopy;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
- * One scope's worth of offer-page copy: `{ texts: { key: value|null, … } }`.
+ * One scope's worth of site copy: `{ texts: { key: value|null, … } }`.
  *
  * PARTIAL BY DESIGN. Only the keys present are touched, so a screen that shows
  * one group can save it without resending the rest, and two operators editing
@@ -50,16 +50,21 @@ class UpdateOfferPageCopyRequest extends FormRequest
                 }
 
                 /*
-                 * The listing page shows many casinos' offers at once, so
-                 * "BitStarz's heading for /special-offers" is wording nothing
-                 * could ever read. Refused rather than stored quietly, because
-                 * a row that no page consults looks exactly like a row that is
-                 * not working.
+                 * Some surfaces have no casino. The listing page shows many
+                 * casinos' offers at once, and the header, newsletter bar and
+                 * footer wrap every page on the site — so "BitStarz's footer"
+                 * is wording nothing could ever read. Refused rather than
+                 * stored quietly, because a row that no page consults looks
+                 * exactly like a row that is not working.
                  */
-                if ($casinoScoped && OfferPageCopy::isListingKey($key)) {
+                if ($casinoScoped && OfferPageCopy::isSiteOnlyKey($key)) {
+                    $surface = OfferPageCopy::isListingKey($key)
+                        ? 'the offers listing page'
+                        : 'the header, newsletter bar and footer';
+
                     $v->errors()->add(
                         'texts.'.$key,
-                        "[{$key}] belongs to the offers listing page, which is site-wide — it cannot be set for one casino.",
+                        "[{$key}] belongs to {$surface}, which is site-wide — it cannot be set for one casino.",
                     );
                 }
             }
