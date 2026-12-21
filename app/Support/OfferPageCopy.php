@@ -287,6 +287,34 @@ final class OfferPageCopy
         ],
 
         // ── The closing disclosure ──────────────────────────────────────────
+        // ── The /special-offers LISTING page ────────────────────────────────
+        //
+        // SITE SCOPE ONLY. The listing shows many casinos' offers at once, so
+        // "BitStarz's wording" has no meaning there — a casino row for one of
+        // these keys would be wording no page could ever read. See
+        // LISTING_KEYS and the Form Request, which refuse it.
+        'listing_title' => [
+            'group' => 'Offers listing page',
+            'label' => 'Page heading (H1)',
+            'default' => 'Special Offers',
+            'tokens' => ['{site}'],
+            'multiline' => false,
+        ],
+        'listing_intro' => [
+            'group' => 'Offers listing page',
+            'label' => 'Line under the heading',
+            'default' => 'Every bonus currently running, in one place.',
+            'tokens' => ['{site}'],
+            'multiline' => true,
+        ],
+        'listing_empty' => [
+            'group' => 'Offers listing page',
+            'label' => 'Shown when there are no offers',
+            'default' => 'No offers at the moment. Please check back soon.',
+            'tokens' => ['{site}'],
+            'multiline' => true,
+        ],
+
         /*
          * ONE key for the whole closing line, not a bold lead plus a body.
          *
@@ -317,6 +345,46 @@ final class OfferPageCopy
      * @var list<string>
      */
     private const array INTERNAL_KEYS = ['code_step_title', 'code_step_body', 'claim_cta_fallback'];
+
+    /**
+     * Keys that belong to the LISTING page rather than to one offer.
+     *
+     * They are site-scoped only. The listing shows many casinos at once, so a
+     * casino-scoped row for one of these would be wording nothing can read —
+     * UpdateOfferPageCopyRequest rejects it rather than storing it quietly.
+     *
+     * @var list<string>
+     */
+    public const array LISTING_KEYS = ['listing_title', 'listing_intro', 'listing_empty'];
+
+    public static function isListingKey(string $key): bool
+    {
+        return in_array($key, self::LISTING_KEYS, true);
+    }
+
+    /**
+     * What the /special-offers listing publishes: the listing keys somebody
+     * overrode on this site, with `{site}` substituted.
+     *
+     * Same contract as {@see forOffer()} — an untouched key is ABSENT, and the
+     * page falls back to its own heading. Site scope only; a casino's rows are
+     * never consulted here, because the listing is not about one casino.
+     *
+     * @return array<string, string>
+     */
+    public static function forListing(Site $site): array
+    {
+        $stored = self::stored($site, null);
+        $out = [];
+
+        foreach (self::LISTING_KEYS as $key) {
+            if (isset($stored[$key])) {
+                $out[$key] = strtr($stored[$key], ['{site}' => (string) $site->name]);
+            }
+        }
+
+        return $out;
+    }
 
     /** The canonical wording, for the admin's hint text. @return array<string, string> */
     public static function defaults(): array
@@ -423,7 +491,9 @@ final class OfferPageCopy
             }
         }
 
-        foreach (self::INTERNAL_KEYS as $key) {
+        foreach ([...self::INTERNAL_KEYS, ...self::LISTING_KEYS] as $key) {
+            // The listing keys belong to a different page; publishing them in
+            // an offer's payload would invite a page to render the wrong one.
             unset($overrides[$key]);
         }
 

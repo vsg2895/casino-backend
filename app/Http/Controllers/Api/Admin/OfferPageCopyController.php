@@ -153,6 +153,10 @@ class OfferPageCopyController extends Controller
             'texts'     => $texts,
             'inherited' => $inherited,
             'catalogue' => OfferPageCopy::CATALOGUE,
+            // Keys that only exist at site scope, so the screen can hide them
+            // when a casino is picked instead of offering fields that would be
+            // refused on save.
+            'listing_keys' => OfferPageCopy::LISTING_KEYS,
             // The picker's options: this site's attached casinos, plus a count
             // of how many strings each one has overridden, so an operator can
             // see at a glance which casinos have been tuned.

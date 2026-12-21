@@ -872,6 +872,9 @@ Route::prefix('v1')->group(function () {
             ->middleware('throttle:60,1');
 
         Route::get('special-offers',          [PublicSpecialOfferController::class, 'index']);
+        // LITERAL SEGMENT, declared before `special-offers/{slug}` or the slug
+        // route swallows "page-copy" and answers 404.
+        Route::get('special-offers/page-copy', [PublicSpecialOfferController::class, 'pageCopy']);
         Route::get('special-offers/{slug}',   [PublicSpecialOfferController::class, 'show']);
 
         /*

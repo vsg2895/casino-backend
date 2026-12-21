@@ -73,6 +73,32 @@ class SpecialOfferController extends Controller
     }
 
     /**
+     * The admin's wording for the /special-offers LISTING page.
+     *
+     * Its own endpoint rather than a key inside the listing payload: that
+     * response is an array of offers, several callers already destructure it,
+     * and a listing with no offers at all still needs its empty-state line —
+     * which an offers array cannot carry.
+     *
+     * NOT cached through SiteCache. It is three short strings read from rows
+     * the admin edits directly, and the whole point of the screen is that a
+     * save shows up; the Next.js side still holds it for an hour through ISR,
+     * which the save's revalidation clears.
+     *
+     * Only overridden keys are present, so an untouched site gets `{}` and its
+     * page keeps its own heading.
+     */
+    public function pageCopy(): JsonResponse
+    {
+        /** @var Site $site */
+        $site = app('current_site');
+
+        // (object), so an untouched site answers `{}` and not `[]`: an empty PHP
+        // array encodes as a JSON ARRAY, and the clients type this as a map.
+        return response()->json(['data' => (object) OfferPageCopy::forListing($site)]);
+    }
+
+    /**
      * A single offer by slug — deliberately NOT visibility-gated.
      *
      * Visibility controls whether an offer is *promoted*, not whether it
@@ -120,6 +146,19 @@ class SpecialOfferController extends Controller
 
             return $payload;
         });
+
+        /*
+         * (object) HERE, OUTSIDE THE CACHE, and not inside the closure above.
+         *
+         * An empty PHP array encodes as a JSON array, so a site with nothing
+         * overridden would answer `"page_copy": []` where the clients type a
+         * map. Casting inside the closure would not fix it: SiteCache
+         * normalises everything through json_decode($json, true) before
+         * storing, so the object would come back as an array and a cache HIT
+         * would serialise differently from a cache MISS — the exact class of
+         * bug SiteCache's own docblock exists to warn about.
+         */
+        $data['page_copy'] = (object) ($data['page_copy'] ?? []);
 
         return response()->json(['data' => $data]);
     }

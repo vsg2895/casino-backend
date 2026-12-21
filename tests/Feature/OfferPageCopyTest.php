@@ -228,6 +228,56 @@ class OfferPageCopyTest extends TestCase
         $this->assertSame('Why this bonus', $this->copy($site, $key, $offer)['about_heading']);
     }
 
+    // ── The listing page ──────────────────────────────────────────────────
+
+    public function test_the_listing_endpoint_is_empty_until_something_is_set(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+
+        $this->getJson($this->publicBase($site).'/special-offers/page-copy', $this->siteHeaders($key))
+            ->assertOk()
+            ->assertExactJson(['data' => []]);
+    }
+
+    public function test_the_listing_endpoint_carries_only_listing_keys(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $this->set($site, null, 'listing_title', 'All {site} bonuses');
+        $this->set($site, null, 'about_heading', 'Why this bonus');
+
+        $copy = (array) $this->getJson($this->publicBase($site).'/special-offers/page-copy', $this->siteHeaders($key))
+            ->assertOk()
+            ->json('data');
+
+        $this->assertSame(['listing_title' => 'All '.$site->name.' bonuses'], $copy);
+    }
+
+    public function test_the_offer_payload_never_carries_listing_keys(): void
+    {
+        // They describe a different page; publishing them here would invite an
+        // offer page to render the listing's heading.
+        [$site, $key] = $this->siteWithKey();
+        $this->set($site, null, 'listing_title', 'All bonuses');
+
+        $this->assertSame([], $this->copy($site, $key, $this->offerOn($site)));
+    }
+
+    public function test_a_listing_key_cannot_be_saved_for_one_casino(): void
+    {
+        // The listing shows many casinos at once, so a casino-scoped row for
+        // one of these would be wording nothing could ever read.
+        [$site] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz');
+        $this->actingAsAdmin();
+
+        $this->putJson(
+            "/api/v1/admin/sites/{$site->id}/offer-page-copy?casino={$offer->casino_id}",
+            ['texts' => ['listing_title' => 'Only BitStarz bonuses']],
+        )->assertStatus(422);
+
+        $this->assertSame(0, OfferPageText::where('key', 'listing_title')->count());
+    }
+
     // ── The schema's own invariant ────────────────────────────────────────
 
     public function test_a_site_cannot_hold_two_rows_for_the_same_key(): void

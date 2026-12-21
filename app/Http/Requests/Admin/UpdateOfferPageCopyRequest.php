@@ -37,9 +37,30 @@ class UpdateOfferPageCopyRequest extends FormRequest
             /** @var array<string, mixed> $texts */
             $texts = (array) $this->input('texts', []);
 
+            // A casino scope is `?casino=<id>` on the same request.
+            $casinoScoped = $this->integer('casino') > 0;
+
             foreach (array_keys($texts) as $key) {
-                if (! OfferPageCopy::isKey((string) $key)) {
+                $key = (string) $key;
+
+                if (! OfferPageCopy::isKey($key)) {
                     $v->errors()->add('texts.'.$key, "Unknown page-copy key [{$key}].");
+
+                    continue;
+                }
+
+                /*
+                 * The listing page shows many casinos' offers at once, so
+                 * "BitStarz's heading for /special-offers" is wording nothing
+                 * could ever read. Refused rather than stored quietly, because
+                 * a row that no page consults looks exactly like a row that is
+                 * not working.
+                 */
+                if ($casinoScoped && OfferPageCopy::isListingKey($key)) {
+                    $v->errors()->add(
+                        'texts.'.$key,
+                        "[{$key}] belongs to the offers listing page, which is site-wide — it cannot be set for one casino.",
+                    );
                 }
             }
         });
