@@ -169,6 +169,35 @@ class OfferPageCopyTest extends TestCase
         $this->assertArrayNotHasKey('claim_cta_fallback', $copy);
     }
 
+    public function test_the_expired_notice_carries_the_end_date(): void
+    {
+        // One key for the whole sentence, so {expires_at} is EMPTY rather than
+        // absent on an offer with no stated end — an operator who writes
+        // "Ended {expires_at}" is choosing that.
+        [$site, $key] = $this->siteWithKey();
+        $dated = $this->offerOn($site, 'BitStarz', ['expires_at' => '2026-12-20', 'active' => true]);
+        $undated = $this->offerOn($site, 'Winbolt');
+
+        $this->set($site, null, 'expired_note', 'Ended {expires_at}.');
+
+        $this->assertSame('Ended 2026-12-20.', $this->copy($site, $key, $dated)['expired_note']);
+        $this->assertSame('Ended .', $this->copy($site, $key, $undated)['expired_note']);
+    }
+
+    public function test_the_breadcrumb_and_hero_labels_are_overridable(): void
+    {
+        [$site, $key] = $this->siteWithKey();
+        $offer = $this->offerOn($site, 'BitStarz');
+
+        $this->set($site, null, 'breadcrumb_home', 'Main page');
+        $this->set($site, $offer->casino, 'hero_offer_by', 'Brought to you by');
+
+        $copy = $this->copy($site, $key, $offer);
+
+        $this->assertSame('Main page', $copy['breadcrumb_home']);
+        $this->assertSame('Brought to you by', $copy['hero_offer_by']);
+    }
+
     // ── Where it is and is not served ─────────────────────────────────────
 
     public function test_the_listing_does_not_carry_the_copy(): void

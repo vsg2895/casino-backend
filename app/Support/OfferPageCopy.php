@@ -46,6 +46,7 @@ use App\Models\SpecialOffer;
  *   {bonus}       the bonus headline, e.g. "100 Free Spins"
  *   {min_deposit} the stated minimum deposit
  *   {bonus_type}  the bonus category, e.g. "Free Spins"; "offers" when absent
+ *   {expires_at}  the offer's stated end date, or '' when it has none
  *   {site}        this site's name
  *
  * An unknown token is left alone rather than stripped: an operator who types
@@ -176,6 +177,60 @@ final class OfferPageCopy
             'default' => 'Add it where the casino asks for a bonus code, before you finish the claim.',
             'tokens' => ['{code}', '{casino}'],
             'multiline' => true,
+        ],
+
+        // ── The page's own furniture ────────────────────────────────────────
+        'breadcrumb_home' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Breadcrumb — first crumb',
+            'default' => 'Home',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'breadcrumb_offers' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Breadcrumb — second crumb',
+            'default' => 'Special Offers',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'hero_offer_by' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Beside the rating — "Offer by" label',
+            'default' => 'Offer by',
+            'tokens' => ['{casino}'],
+            'multiline' => false,
+        ],
+        /*
+         * The expired notice, as ONE sentence — the same trade as footer_note.
+         *
+         * The page builds it from three parts around a <time> element, and the
+         * date clause disappears on an offer with no stated end. An override
+         * replaces the whole sentence, so {expires_at} is empty rather than
+         * absent when there is no date: an operator writing "Ended {expires_at}"
+         * is choosing that, and half a sentence is not something this can fix
+         * for them.
+         */
+        'expired_note' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Expired offer — the notice (replaces the whole sentence)',
+            'default' => 'This offer ended on {expires_at}. It is no longer available to claim.',
+            'tokens' => ['{expires_at}', '{casino}'],
+            'multiline' => true,
+        ],
+        'expired_link' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Expired offer — link back to the listing',
+            'default' => 'See current offers',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'no_link_note' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Offer with no affiliate link — the note in its place',
+            'default' => 'This offer has no link at the moment.',
+            'tokens' => ['{casino}'],
+            'multiline' => false,
         ],
 
         // ── Section headings and links down the page ────────────────────────
@@ -345,6 +400,7 @@ final class OfferPageCopy
             '{bonus}'       => self::bonusHeadline($offer),
             '{min_deposit}' => trim((string) $offer->min_deposit),
             '{bonus_type}'  => trim((string) $offer->bonusCategory?->name) ?: self::BONUS_TYPE_FALLBACK,
+            '{expires_at}'  => (string) $offer->expires_at?->toDateString(),
             '{site}'        => (string) $site->name,
         ];
 
