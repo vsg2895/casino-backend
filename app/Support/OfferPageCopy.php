@@ -278,6 +278,42 @@ final class OfferPageCopy
             'multiline' => false,
         ],
 
+        // ── The Key terms table's row labels ────────────────────────────────
+        //
+        // These four sit in BonusTerms, NOT on the page itself: the component
+        // renders one row per term the offer actually states, so a label with
+        // no value never appears. They are offer scope, not site scope — a
+        // casino that calls its wagering "playthrough" can say so for its own
+        // offers without renaming the row for every other operator.
+        'terms_label_wagering' => [
+            'group' => 'Key terms table',
+            'label' => 'Row label — wagering requirement',
+            'default' => 'Wagering',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'terms_label_min_deposit' => [
+            'group' => 'Key terms table',
+            'label' => 'Row label — minimum deposit',
+            'default' => 'Min deposit',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'terms_label_max_cashout' => [
+            'group' => 'Key terms table',
+            'label' => 'Row label — maximum cashout',
+            'default' => 'Max cashout',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+        'terms_label_bonus_code' => [
+            'group' => 'Key terms table',
+            'label' => 'Row label — bonus code',
+            'default' => 'Bonus code',
+            'tokens' => [],
+            'multiline' => false,
+        ],
+
         // ── "More offers" ───────────────────────────────────────────────────
         'more_heading' => [
             'group' => 'More offers',
