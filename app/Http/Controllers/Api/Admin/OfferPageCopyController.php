@@ -153,18 +153,13 @@ class OfferPageCopyController extends Controller
             'texts'     => $texts,
             'inherited' => $inherited,
             'catalogue' => OfferPageCopy::CATALOGUE,
-            // The only keys still refused at a casino scope, so the screen can
-            // hide them instead of offering fields that cannot be saved. The
-            // CHROME is no longer among them: a casino's header, newsletter bar
-            // and footer apply on that operator's offer pages.
-            //
-            // `site_only_keys` is deliberately GONE rather than narrowed. An
-            // admin build made before this change reads
-            // `site_only_keys ?? listing_keys`, so dropping the field makes
-            // that build fall back to the listing keys — which is exactly the
-            // new behaviour — where narrowing it would have kept the old,
-            // wider set in play on one of the two builds.
+            // Keys that only exist at site scope, so the screen can hide them
+            // when a casino is picked instead of offering fields that would be
+            // refused on save. `listing_keys` is kept beside the wider set
+            // because a site deployed before the chrome keys existed still
+            // reads it; dropping it would 500 that admin build.
             'listing_keys'   => OfferPageCopy::LISTING_KEYS,
+            'site_only_keys' => OfferPageCopy::SITE_ONLY_KEYS,
             // The picker's options: this site's attached casinos, plus a count
             // of how many strings each one has overridden, so an operator can
             // see at a glance which casinos have been tuned.

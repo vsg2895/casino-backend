@@ -278,42 +278,6 @@ final class OfferPageCopy
             'multiline' => false,
         ],
 
-        // ── The Key terms table's row labels ────────────────────────────────
-        //
-        // These four sit in BonusTerms, NOT on the page itself: the component
-        // renders one row per term the offer actually states, so a label with
-        // no value never appears. They are offer scope, not site scope — a
-        // casino that calls its wagering "playthrough" can say so for its own
-        // offers without renaming the row for every other operator.
-        'terms_label_wagering' => [
-            'group' => 'Key terms table',
-            'label' => 'Row label — wagering requirement',
-            'default' => 'Wagering',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'terms_label_min_deposit' => [
-            'group' => 'Key terms table',
-            'label' => 'Row label — minimum deposit',
-            'default' => 'Min deposit',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'terms_label_max_cashout' => [
-            'group' => 'Key terms table',
-            'label' => 'Row label — maximum cashout',
-            'default' => 'Max cashout',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'terms_label_bonus_code' => [
-            'group' => 'Key terms table',
-            'label' => 'Row label — bonus code',
-            'default' => 'Bonus code',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-
         // ── "More offers" ───────────────────────────────────────────────────
         'more_heading' => [
             'group' => 'More offers',
@@ -624,97 +588,6 @@ final class OfferPageCopy
             'tokens' => [],
             'multiline' => false,
         ],
-
-        // ── The footer's LINK LABELS ────────────────────────────────────────
-        //
-        // The eleven standard pages are listed in each site's
-        // constants/legalPages.ts, which is a BUILD-TIME file — renaming a link
-        // meant a deploy. These rename the link only; the page's own title and
-        // its URL are unaffected, so an existing link never breaks.
-        'footer_age_badge' => [
-            'group' => 'Footer links',
-            'label' => 'Age badge beside the responsible-gambling note',
-            'default' => '18+',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_about' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — About',
-            'default' => 'About',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_contact' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Contact',
-            'default' => 'Contact',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_privacy_policy' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Privacy policy',
-            'default' => 'Privacy Policy',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_terms' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Terms',
-            'default' => 'Terms',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_cookie_policy' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Cookie policy',
-            'default' => 'Cookie Policy',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_disclaimer' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Disclaimer',
-            'default' => 'Disclaimer',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_responsible_gambling' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Responsible gambling',
-            'default' => 'Responsible Gambling',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_affiliate_disclosure' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Affiliate disclosure',
-            'default' => 'Affiliate Disclosure',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_aml_policy' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — AML policy',
-            'default' => 'AML Policy',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_kyc_policy' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — KYC policy',
-            'default' => 'KYC Policy',
-            'tokens' => [],
-            'multiline' => false,
-        ],
-        'footer_link_editorial_policy' => [
-            'group' => 'Footer links',
-            'label' => 'Link label — Editorial policy',
-            'default' => 'Editorial Policy',
-            'tokens' => [],
-            'multiline' => false,
-        ],
     ];
 
     /**
@@ -776,18 +649,6 @@ final class OfferPageCopy
         'footer_disclaimer',
         'footer_copyright',
         'footer_postal_address',
-        'footer_age_badge',
-        'footer_link_about',
-        'footer_link_contact',
-        'footer_link_privacy_policy',
-        'footer_link_terms',
-        'footer_link_cookie_policy',
-        'footer_link_disclaimer',
-        'footer_link_responsible_gambling',
-        'footer_link_affiliate_disclosure',
-        'footer_link_aml_policy',
-        'footer_link_kyc_policy',
-        'footer_link_editorial_policy',
     ];
 
     /**
@@ -835,14 +696,9 @@ final class OfferPageCopy
      *
      * @return array<string, string>
      */
-    public static function forChrome(Site $site, ?Casino $casino = null): array
+    public static function forChrome(Site $site): array
     {
-        // A CASINO may now override the chrome, and it applies on that
-        // operator's offer pages only — the root layout elsewhere has no
-        // casino to resolve, so it asks for the site scope and gets it.
-        // `effective()` layers the casino's rows over the site's, so an
-        // operator overrides one heading without restating the other nine.
-        $stored = self::effective($site, $casino);
+        $stored = self::stored($site, null);
         $out = [];
 
         foreach (self::CHROME_KEYS as $key) {

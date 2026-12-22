@@ -57,20 +57,14 @@ class UpdateOfferPageCopyRequest extends FormRequest
                  * stored quietly, because a row that no page consults looks
                  * exactly like a row that is not working.
                  */
-                /*
-                 * The CHROME is no longer refused here. A casino's header,
-                 * newsletter bar and footer apply on that operator's offer
-                 * pages, where the casino is known, and the rest of the site
-                 * keeps the site-scope wording.
-                 *
-                 * The LISTING keys stay site-only: /special-offers shows every
-                 * casino at once, so a row scoped to one of them is wording
-                 * that page could never choose between.
-                 */
-                if ($casinoScoped && OfferPageCopy::isListingKey($key)) {
+                if ($casinoScoped && OfferPageCopy::isSiteOnlyKey($key)) {
+                    $surface = OfferPageCopy::isListingKey($key)
+                        ? 'the offers listing page'
+                        : 'the header, newsletter bar and footer';
+
                     $v->errors()->add(
                         'texts.'.$key,
-                        "[{$key}] belongs to the offers listing page, which shows every casino at once — it cannot be set for one casino.",
+                        "[{$key}] belongs to {$surface}, which is site-wide — it cannot be set for one casino.",
                     );
                 }
             }
