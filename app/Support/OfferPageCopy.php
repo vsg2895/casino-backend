@@ -835,9 +835,14 @@ final class OfferPageCopy
      *
      * @return array<string, string>
      */
-    public static function forChrome(Site $site): array
+    public static function forChrome(Site $site, ?Casino $casino = null): array
     {
-        $stored = self::stored($site, null);
+        // A CASINO may now override the chrome, and it applies on that
+        // operator's offer pages only — the root layout elsewhere has no
+        // casino to resolve, so it asks for the site scope and gets it.
+        // `effective()` layers the casino's rows over the site's, so an
+        // operator overrides one heading without restating the other nine.
+        $stored = self::effective($site, $casino);
         $out = [];
 
         foreach (self::CHROME_KEYS as $key) {
