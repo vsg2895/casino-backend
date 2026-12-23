@@ -70,12 +70,27 @@ class Article extends Model
     /** Filter value for "not rewritten, whether or not it was tried". */
     public const string REWRITE_FILTER_NOT_REWRITTEN = 'not_rewritten';
 
+    /**
+     * Filter value for the pinned posts.
+     *
+     * THE ONE VALUE IN THIS LIST THAT IS NOT A REWRITE STATE. It shares the
+     * dropdown because the dropdown is the listing's one filter, but it asks a
+     * different question — "what is protected from deletion" rather than "what
+     * has copy" — and {@see scopeRewriteState()} therefore answers it OUTSIDE
+     * the ingested-only narrowing every other value gets. A post written by
+     * hand in the admin can be pinned, and a filter that hid those would be
+     * wrong exactly when an editor is checking what the rolling window will
+     * spare.
+     */
+    public const string FILTER_KEEP_FOREVER = 'keep_forever';
+
     /** @var list<string> The values the admin listing's `rewrite` filter accepts. */
     public const array REWRITE_FILTERS = [
         self::REWRITE_REWRITTEN,
         self::REWRITE_FILTER_NOT_REWRITTEN,
         self::REWRITE_NOT_ATTEMPTED,
         self::REWRITE_ATTEMPT_FAILED,
+        self::FILTER_KEEP_FOREVER,
     ];
 
     protected $fillable = [
@@ -468,6 +483,24 @@ class Article extends Model
      */
     public function scopeRewriteState(Builder $query, string $state): Builder
     {
+        /*
+         * KEEP FOREVER IS ANSWERED FIRST, before the `source_ref` narrowing
+         * below, and that order is the whole point: every rewrite state is
+         * about ingested copy, so each one is meaningless for a post typed
+         * into the admin — but pinning is not. A hand-written post can carry
+         * the flag, and an editor asking "what survives the rolling window"
+         * must be shown it.
+         *
+         * Guarded on the column, like the attempt filters: where it does not
+         * exist nothing can be pinned, so the honest answer is no rows rather
+         * than every row.
+         */
+        if ($state === self::FILTER_KEEP_FOREVER) {
+            return SchemaGuard::hasColumn('articles', 'keep_forever')
+                ? $query->where('keep_forever', true)
+                : $query->whereRaw('1 = 0');
+        }
+
         $tracked = SchemaGuard::hasColumn('articles', 'rewrite_attempts');
 
         $query->whereNotNull('source_ref');

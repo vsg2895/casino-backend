@@ -81,6 +81,17 @@ class SpecialOfferVisitResource extends JsonResource
             'claim_clicks'        => (int) ($this->claim_clicks ?? 0),
             'last_claim_click_at' => $this->last_claim_click_at?->toIso8601String(),
             'ip_offer_opens'   => $this->ipOfferTotal('ip_offer_opens', (int) ($this->open_count ?? 1)),
+
+            /*
+             * Clicks by THIS ADDRESS on THIS offer, across every visit it
+             * made — the click counterpart of `ip_offer_opens`, so the two
+             * read as one sentence about one visitor.
+             *
+             * Falls back to this row's own count, which is also what a row
+             * with no resolvable address gets: an unknown address is not an
+             * identity and must never be summed with other unknown ones.
+             */
+            'ip_offer_clicks'  => $this->ipOfferTotal('ip_offer_clicks', (int) ($this->claim_clicks ?? 0)),
             'ip_offer_visits'  => $this->ipOfferTotal('ip_offer_visits', 1),
 
             // The LAST open, not the first: created_at opened the row and

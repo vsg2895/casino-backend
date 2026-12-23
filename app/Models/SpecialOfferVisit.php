@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Support\SchemaGuard;
 use Illuminate\Database\Eloquent\{Model, Builder};
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\{HasMany, BelongsTo};
@@ -188,12 +189,32 @@ class SpecialOfferVisit extends Model
      */
     public function scopeWithIpOfferOpens(Builder $query): Builder
     {
-        return $query
+        $query = $query
             ->select('special_offer_visits.*')
             ->addSelect([
                 'ip_offer_opens'  => self::sameIpAndOffer('COALESCE(SUM(same_ip_offer.open_count), 0)'),
                 'ip_offer_visits' => self::sameIpAndOffer('COUNT(*)'),
             ]);
+
+        /*
+         * How often THIS ADDRESS pressed Claim on THIS offer — a third
+         * aggregate over the same correlated lookup as the two above, so a row
+         * can read "opened 4 times, clicked twice" about one visitor rather
+         * than about one of their visits.
+         *
+         * Guarded, because the column arrives in a migration that runs AFTER
+         * the container is rebuilt. Without this the listing would throw
+         * "Unknown column 'claim_clicks'" in the seconds between the two, and
+         * a 500 on the whole screen is a bad trade for a number that can read
+         * 0 until the migration lands.
+         */
+        if (SchemaGuard::hasColumn('special_offer_visits', 'claim_clicks')) {
+            $query->addSelect([
+                'ip_offer_clicks' => self::sameIpAndOffer('COALESCE(SUM(same_ip_offer.claim_clicks), 0)'),
+            ]);
+        }
+
+        return $query;
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\BulkArticleIdsRequest;
 use App\Http\Requests\Admin\StoreArticleRequest;
 use App\Http\Requests\Admin\UpdateArticleRequest;
 use App\Http\Resources\ArticleResource;
@@ -257,6 +258,97 @@ class ArticleController extends Controller
         $this->refresh($site, $article);
 
         return response()->json(null, Response::HTTP_NO_CONTENT);
+    }
+
+    /**
+     * Delete many posts in one request.
+     *
+     * ── Why this is not a loop over destroy() on the client ────────────────
+     *
+     * NewsRemovalService::remove() already takes a LIST, and what it does
+     * around the deletes is the reason it must: it unwraps the links other
+     * articles hold to the removed slugs and revalidates the site ONCE, after
+     * the whole batch. Fifty single deletes would do that fifty times — fifty
+     * cache flushes and fifty revalidation jobs for one editorial action — and
+     * would leave the site briefly inconsistent between them.
+     *
+     * ── KEEP FOREVER is SKIPPED here, not refused ──────────────────────────
+     *
+     * This is a deliberate difference from destroy(), which answers 422. There
+     * the editor picked ONE post and the only useful answer is why that post
+     * will not go. Here they selected fifty, and failing the whole batch over
+     * one pinned post would make them hunt for it and try again — so the batch
+     * proceeds and the response says exactly how many were kept and why. The
+     * service refuses them independently, so this cannot delete one by
+     * accident; the count is reported, never assumed.
+     *
+     * Ids that are not this site's, or not this type, are silently absent
+     * rather than a 404: the caller learns the count it affected and nothing
+     * about what exists elsewhere.
+     */
+    public function bulkDestroy(BulkArticleIdsRequest $request, Site $site, NewsRemovalService $removal): JsonResponse
+    {
+        $type = $this->type($request);
+        $ids = $request->ids();
+
+        $articles = Article::query()
+            ->where('site_id', $site->id)
+            ->where('type', $type)
+            ->whereIn('id', $ids)
+            ->get();
+
+        $requested = count($ids);
+        $kept = $articles->filter(static fn (Article $a): bool => $a->isKeptForever());
+
+        if ($type === Article::TYPE_NEWS) {
+            // The service filters keep_forever again and returns only what it
+            // actually removed, so `deleted` is measured, not predicted.
+            $deleted = count($removal->remove($site, $articles->all()));
+        } else {
+            // isKeptForever() is false for a guide, so this rejects nothing
+            // here. It stays because the flag is read off the row rather than
+            // assumed from the type: if guides ever gain it, this path already
+            // honours it instead of quietly deleting pinned ones.
+            $deletable = $articles->reject(static fn (Article $a): bool => $a->isKeptForever());
+
+            foreach ($deletable as $article) {
+                $article->delete();
+            }
+
+            /*
+             * ONE flush and ONE revalidation for the whole batch, as the news
+             * path does — not refresh() per article, which would flush the
+             * site cache and queue a job per guide.
+             *
+             * The listing tag is shared, but each removed guide still needs
+             * its OWN item tag or its page keeps serving from the edge after
+             * the row is gone, so the tags are collected and dispatched
+             * together.
+             */
+            if ($deletable->isNotEmpty()) {
+                SiteCache::flushSite($site->id);
+
+                $tags = ['articles', ...$deletable->map(
+                    static fn (Article $a): string => 'article:' . $a->slug,
+                )->all()];
+
+                RevalidateNextJsSites::dispatch($tags, [$site->id]);
+            }
+
+            $deleted = $deletable->count();
+        }
+
+        // Flat, like the other bulk-delete endpoints, so `deleted` is where
+        // every existing caller already looks for it.
+        return response()->json([
+            'requested'    => $requested,
+            'deleted'      => $deleted,
+            'kept_forever' => $kept->count(),
+            // Asked for but not this site's, or not this type. A number only:
+            // the caller learns what it affected, nothing about what exists
+            // elsewhere.
+            'not_found'    => max(0, $requested - $articles->count()),
+        ]);
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\SpecialOfferVisitResource;
 use App\Jobs\ResolveVisitGeoInfo;
 use App\Models\SpecialOfferVisit;
+use App\Support\SchemaGuard;
 use App\Models\SpecialOfferVisitIp;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -126,14 +127,24 @@ class SpecialOfferVisitController extends Controller
          * published — `clicked_visits` is the one the conversion rate uses,
          * because a visitor who tapped four times is still one conversion.
          */
-        $clicksIn = static fn (callable $narrow): int => (int) $narrow()->sum('claim_clicks');
+        /*
+         * Guarded on the column, because the container is rebuilt BEFORE
+         * `migrate` runs. Unguarded, every one of these would throw "Unknown
+         * column 'claim_clicks'" in the seconds between the two and take the
+         * whole statistics strip — visits, uniques, countries and all — down
+         * with it. Zero until the migration lands is the honest reading: no
+         * clicks have been recorded yet, because there was nowhere to put one.
+         */
+        $hasClicks = SchemaGuard::hasColumn('special_offer_visits', 'claim_clicks');
+
+        $clicksIn = static fn (callable $narrow): int => $hasClicks ? (int) $narrow()->sum('claim_clicks') : 0;
 
         $clicksToday = $clicksIn(fn (): Builder => (clone $base())->whereDate('special_offer_visits.created_at', today()));
         $clicks7d    = $clicksIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
         $clicks30d   = $clicksIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30)));
         $clicksTotal = $clicksIn(fn (): Builder => clone $base());
 
-        $clickedVisits = (clone $base())->where('claim_clicks', '>', 0)->count();
+        $clickedVisits = $hasClicks ? (clone $base())->where('claim_clicks', '>', 0)->count() : 0;
 
         $topCountries = SpecialOfferVisitIp::query()
             ->whereIn('special_offer_visit_id', (clone $base())->select('special_offer_visits.id'))

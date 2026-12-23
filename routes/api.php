@@ -176,6 +176,10 @@ Route::prefix('v1')->group(function () {
 
         // Literal before `articles/{article}`, or "count" is read as an id.
         Route::get('sites/{site}/articles/count', [AdminArticleController::class, 'count']);
+        // Same rule: literal, so "bulk-delete" is never read as an article id.
+        // POST rather than DELETE because it carries a body of ids, which
+        // DELETE may not be relied on to deliver through every proxy.
+        Route::post('sites/{site}/articles/bulk-delete', [AdminArticleController::class, 'bulkDestroy']);
         Route::get('sites/{site}/articles', [AdminArticleController::class, 'index']);
         Route::post('sites/{site}/articles', [AdminArticleController::class, 'store']);
         Route::get('sites/{site}/articles/{article}', [AdminArticleController::class, 'show']);
