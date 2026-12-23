@@ -83,17 +83,20 @@ class NewsletterExportTest extends TestCase
             'verified' => false,
         ]);
 
-        $row = collect($this->lines($this->csv()))->first(fn ($l) => str_contains($l, 'pending@example.com'));
+        // Scoped to the site on purpose: the all-sites export carries an extra
+        // leading Website column, and this test is about the cells, not the scope.
+        $row = collect($this->lines($this->csv($site->id)))->first(fn ($l) => str_contains($l, 'pending@example.com'));
 
         $this->assertNotNull($row);
 
-        // Email, created, verified, then the four origin columns — and every
-        // one of the four is empty too, which is the honest answer for a
-        // subscriber nothing was observed about. A dash or an "unknown" in any
-        // of them would be a word in a column a spreadsheet filters on.
+        // Email, created, verified, then the four origin columns and the
+        // device — and every one of those is empty too, which is the honest
+        // answer for a subscriber nothing was observed about. A dash or an
+        // "unknown" in any of them would be a word in a column a spreadsheet
+        // filters on.
         $cells = str_getcsv($row);
-        $this->assertCount(7, $cells);
-        $this->assertSame(['', '', '', '', ''], array_slice($cells, 2));
+        $this->assertCount(8, $cells);
+        $this->assertSame(['', '', '', '', '', ''], array_slice($cells, 2));
     }
 
     /**
@@ -117,7 +120,8 @@ class NewsletterExportTest extends TestCase
             'city'         => 'Berlin',
         ]);
 
-        $csv = $this->csv();
+        // Site-scoped, so the cell indices below are the plain column order.
+        $csv = $this->csv($site->id);
         $header = $this->lines($csv)[0] ?? '';
 
         $this->assertStringContainsString('IP address', $header);
@@ -149,6 +153,58 @@ class NewsletterExportTest extends TestCase
 
         $this->assertStringContainsString('ours@example.com', $csv);
         $this->assertStringNotContainsString('theirs@example.com', $csv);
+    }
+
+    /**
+     * EVERY site in one file has to say which site each row is on.
+     *
+     * (site_id, email) is the unique key, so the same address legitimately
+     * exists on several sites. Without this column those rows read as
+     * duplicates of one another in a spreadsheet.
+     */
+    public function test_the_all_sites_export_names_each_subscribers_website(): void
+    {
+        $a = Site::factory()->create(['name' => 'Alpha Site']);
+        $b = Site::factory()->create(['name' => 'Beta Site']);
+
+        // The same address on both — the case the column exists for.
+        Newsletter::create(['site_id' => $a->id, 'email' => 'shared@example.com']);
+        Newsletter::create(['site_id' => $b->id, 'email' => 'shared@example.com']);
+
+        $lines = $this->lines($this->csv());
+
+        $this->assertStringContainsString('Website', $lines[0]);
+
+        $rows = collect($lines)
+            ->filter(fn ($l) => str_contains($l, 'shared@example.com'))
+            ->map(fn ($l) => str_getcsv($l))
+            ->values();
+
+        $this->assertCount(2, $rows);
+        // The site name leads the row; the address follows it.
+        $this->assertSame(['Alpha Site', 'Beta Site'], $rows->pluck(0)->sort()->values()->all());
+        foreach ($rows as $cells) {
+            $this->assertSame('shared@example.com', $cells[1]);
+        }
+    }
+
+    /**
+     * The per-site file keeps the shape people already have spreadsheets built
+     * around: no Website column repeating one value on every line.
+     */
+    public function test_the_single_site_export_carries_no_website_column(): void
+    {
+        $site = Site::factory()->create(['name' => 'Alpha Site']);
+        Newsletter::create(['site_id' => $site->id, 'email' => 'only@example.com']);
+
+        $lines = $this->lines($this->csv($site->id));
+
+        $this->assertStringNotContainsString('Website', $lines[0]);
+        $this->assertStringNotContainsString('Alpha Site', $this->csv($site->id));
+
+        $row = collect($lines)->first(fn ($l) => str_contains($l, 'only@example.com'));
+        $this->assertNotNull($row);
+        $this->assertSame('only@example.com', str_getcsv($row)[0]);
     }
 
     /** Tokens are secrets and must never reach an exported file. */

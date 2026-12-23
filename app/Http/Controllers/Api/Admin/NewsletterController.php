@@ -14,6 +14,7 @@ use App\Jobs\ImportNewslettersJob;
 use App\Models\Newsletter;
 use App\Models\NewsletterImport;
 use App\Support\CsvExport;
+use App\Support\EagerCursor;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -226,11 +227,29 @@ class NewsletterController extends Controller
     {
         $siteId = $request->integer('site_id') ?: null;
 
-        $rows = Newsletter::query()
+        /*
+         * One file spanning every site needs a column saying WHICH — the same
+         * reason the admin list grows a Website column when its scope widens.
+         * (site_id, email) is the unique key, so the same address can sit on
+         * several sites, and without this those rows read as duplicates.
+         *
+         * Conditional rather than always present: scoped to one site the
+         * column would repeat a single value on every line, and the per-site
+         * export is the one people already have spreadsheets built around.
+         *
+         * EagerCursor, not cursor(): plain cursor() silently drops with(),
+         * which would mean one `sites` query per exported row.
+         */
+        $withSite = $siteId === null;
+
+        $query = Newsletter::query()
             ->when($siteId, fn ($q) => $q->where('site_id', $siteId))
-            ->latest()
-            ->cursor()
+            ->when($withSite, fn ($q) => $q->with('site'))
+            ->latest();
+
+        $rows = EagerCursor::of($query)
             ->map(fn (Newsletter $n) => [
+                ...($withSite ? [$n->site?->name ?? ''] : []),
                 $n->email,
                 $n->created_at?->format(self::EXPORT_DATE_FORMAT) ?? '',
                 // Empty means the subscriber never confirmed. Left blank rather
@@ -254,7 +273,10 @@ class NewsletterController extends Controller
 
         return CsvExport::download(
             'newsletter.csv',
-            ['Email address', 'Created at', 'Verified at', 'IP address', 'IP source', 'Country', 'City', 'Device'],
+            [
+                ...($withSite ? ['Website'] : []),
+                'Email address', 'Created at', 'Verified at', 'IP address', 'IP source', 'Country', 'City', 'Device',
+            ],
             $rows,
         );
     }
