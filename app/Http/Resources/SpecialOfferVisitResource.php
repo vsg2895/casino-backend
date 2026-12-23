@@ -75,6 +75,10 @@ class SpecialOfferVisitResource extends JsonResource
              * not an identity and is never grouped with other unknowns.
              */
             'open_count'       => (int) ($this->open_count ?? 1),
+            // Phase three. 0 is a real answer — the page was opened and the
+            // button was not pressed — so it is published rather than hidden.
+            'claim_clicks'        => (int) ($this->claim_clicks ?? 0),
+            'last_claim_click_at' => $this->last_claim_click_at?->toIso8601String(),
             'ip_offer_opens'   => $this->ipOfferTotal('ip_offer_opens', (int) ($this->open_count ?? 1)),
             'ip_offer_visits'  => $this->ipOfferTotal('ip_offer_visits', 1),
 

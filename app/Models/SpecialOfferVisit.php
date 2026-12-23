@@ -48,6 +48,8 @@ class SpecialOfferVisit extends Model
         'vpn_suspected',
         'unique_ip_count',
         'open_count',
+        'claim_clicks',
+        'last_claim_click_at',
         'consent',
     ];
 
@@ -59,6 +61,8 @@ class SpecialOfferVisit extends Model
             'vpn_suspected'   => 'boolean',
             'unique_ip_count' => 'integer',
             'open_count'      => 'integer',
+            'claim_clicks'        => 'integer',
+            'last_claim_click_at' => 'datetime',
         ];
     }
 

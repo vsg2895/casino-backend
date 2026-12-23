@@ -95,10 +95,45 @@ class SpecialOfferVisitController extends Controller
         $total = $base()->count();
         $vpn   = (clone $base())->where('vpn_suspected', true)->count();
 
-        $uniqueIps = SpecialOfferVisitIp::whereIn(
+        /*
+         * DISTINCT ADDRESSES PER WINDOW.
+         *
+         * Counted over the IP rows, not the visit rows, because one visit can
+         * carry several addresses (the server-side one plus whatever the
+         * browser probes reported) and the same address recurs across visits.
+         * `COUNT(DISTINCT ip)` is the only figure that answers "how many
+         * different people", which is what the tile claims.
+         *
+         * Each window is its own query on purpose: a visit from 40 days ago
+         * whose address reappeared today belongs in BOTH the 30-day count and
+         * today's, so the four numbers do not sum to the total and must not be
+         * derived from one another.
+         */
+        $uniqueIn = static fn (callable $narrow): int => SpecialOfferVisitIp::whereIn(
             'special_offer_visit_id',
-            (clone $base())->select('special_offer_visits.id')
+            $narrow()->select('special_offer_visits.id')
         )->distinct()->count('ip');
+
+        $uniqueToday = $uniqueIn(fn (): Builder => (clone $base())->whereDate('special_offer_visits.created_at', today()));
+        $unique7d    = $uniqueIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
+        $unique30d   = $uniqueIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30)));
+        $uniqueIps   = $uniqueIn(fn (): Builder => clone $base());
+
+        /*
+         * CLICKS ON CLAIM, summed rather than counted: one visit row can hold
+         * several clicks, so COUNT would answer "how many visits clicked" and
+         * SUM answers "how many clicks happened". Both are useful, so both are
+         * published — `clicked_visits` is the one the conversion rate uses,
+         * because a visitor who tapped four times is still one conversion.
+         */
+        $clicksIn = static fn (callable $narrow): int => (int) $narrow()->sum('claim_clicks');
+
+        $clicksToday = $clicksIn(fn (): Builder => (clone $base())->whereDate('special_offer_visits.created_at', today()));
+        $clicks7d    = $clicksIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
+        $clicks30d   = $clicksIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30)));
+        $clicksTotal = $clicksIn(fn (): Builder => clone $base());
+
+        $clickedVisits = (clone $base())->where('claim_clicks', '>', 0)->count();
 
         $topCountries = SpecialOfferVisitIp::query()
             ->whereIn('special_offer_visit_id', (clone $base())->select('special_offer_visits.id'))
@@ -118,7 +153,22 @@ class SpecialOfferVisitController extends Controller
             'visits_7d'        => $week,
             'visits_30d'       => $month,
             'visits_total'     => $total,
+            // `unique_ips` stays the all-time figure it always was, so an admin
+            // build made before the per-window tiles keeps working unchanged.
             'unique_ips'       => $uniqueIps,
+            'unique_ips_today' => $uniqueToday,
+            'unique_ips_7d'    => $unique7d,
+            'unique_ips_30d'   => $unique30d,
+            'unique_ips_total' => $uniqueIps,
+            'claim_clicks_today' => $clicksToday,
+            'claim_clicks_7d'    => $clicks7d,
+            'claim_clicks_30d'   => $clicks30d,
+            'claim_clicks_total' => $clicksTotal,
+            'clicked_visits'     => $clickedVisits,
+            // Visits that clicked, over visits recorded — the funnel, in one
+            // number. Counted on VISITS, not on clicks, so a double tap cannot
+            // push it over 100%.
+            'click_rate_percent' => $total > 0 ? (int) round($clickedVisits / $total * 100) : 0,
             'vpn_suspected'    => $vpn,
             // Integer percent of the FILTERED set, not of all time — the tiles
             // must describe the same rows the table below them shows.

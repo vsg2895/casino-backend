@@ -904,6 +904,14 @@ Route::prefix('v1')->group(function () {
             ->middleware('throttle:30,1');
 
         /*
+         * Phase three: the Claim button was pressed. Same budget as the other
+         * two — one call per click, and a visitor who taps twice is exactly
+         * what the counter is there to record.
+         */
+        Route::post('special-offer-visits/{visitUuid}/claim-click', [SpecialOfferVisitController::class, 'storeClaimClick'])
+            ->middleware('throttle:30,1');
+
+        /*
          * The address as this server sees it. Exists so a site can point an
          * IPv4-only or IPv6-only subdomain at the API and have the browser
          * reveal which families it actually has — the difference between the

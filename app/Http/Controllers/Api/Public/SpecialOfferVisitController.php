@@ -94,6 +94,46 @@ class SpecialOfferVisitController extends Controller
     }
 
     /**
+     * Record that this visit pressed the Claim button.
+     *
+     * PHASE THREE, and the only one that says anything about intent. Phases
+     * one and two establish that a page was opened and by whom; this one is
+     * the other half of the funnel — without it an offer that is read and
+     * abandoned is indistinguishable from one that converts.
+     *
+     * `increment()` rather than a read-modify-write: two taps racing (a
+     * double-tap on a phone, a retry after a dropped request) must both land,
+     * and the database is the only place that can be trusted to add them.
+     *
+     * 204 FOR EVERYTHING, including a visit this site never stored. A click
+     * routinely arrives for a visit phase one declined — a bot, an offer that
+     * is not a special offer — and refusing it would turn an ordinary outcome
+     * into an error in the visitor's console. Nothing about the response is
+     * useful to the caller: the button must open the operator's link whatever
+     * happens here.
+     */
+    public function storeClaimClick(\Illuminate\Http\Request $request, string $site, string $visitUuid): Response
+    {
+        /** @var Site $resolvedSite */
+        $resolvedSite = $request->get('_site');
+
+        $visit = SpecialOfferVisit::where('visit_uuid', $visitUuid)
+            ->where('site_id', $resolvedSite->id)
+            ->first();
+
+        if ($visit === null) {
+            return response()->noContent();
+        }
+
+        // `timestamps = false` on the update so a click does not move
+        // `updated_at`, which `open_count` uses to mean "last opened".
+        $visit->timestamps = false;
+        $visit->increment('claim_clicks', 1, ['last_claim_click_at' => now()]);
+
+        return response()->noContent();
+    }
+
+    /**
      * The address this server sees for the caller.
      *
      * Served per family by DNS, not by code: point `ipv4.<domain>` at an A
