@@ -44,6 +44,7 @@ class SpecialOfferVisit extends Model
         'device_type',
         'browser',
         'os',
+        'device',
         'ip_mismatch',
         'vpn_suspected',
         'unique_ip_count',
@@ -56,11 +57,14 @@ class SpecialOfferVisit extends Model
     protected function casts(): array
     {
         return [
-            'headers_raw'     => 'array',
-            'ip_mismatch'     => 'boolean',
-            'vpn_suspected'   => 'boolean',
-            'unique_ip_count' => 'integer',
-            'open_count'      => 'integer',
+            'headers_raw'         => 'array',
+            // Owned by App\Support\DeviceProfile, like the newsletter's
+            // `signup_device`: the browser's own report, already normalised.
+            'device'              => 'array',
+            'ip_mismatch'         => 'boolean',
+            'vpn_suspected'       => 'boolean',
+            'unique_ip_count'     => 'integer',
+            'open_count'          => 'integer',
             'claim_clicks'        => 'integer',
             'last_claim_click_at' => 'datetime',
         ];

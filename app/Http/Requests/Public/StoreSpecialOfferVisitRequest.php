@@ -51,6 +51,26 @@ class StoreSpecialOfferVisitRequest extends FormRequest
              * auditor's first question is which visits that promise covered.
              */
             'consent'         => ['nullable', 'string', 'in:all,necessary'],
+
+            /*
+             * WHAT the visitor is browsing on, as the browser itself reports
+             * it. Optional throughout: a client with JavaScript off, a cached
+             * page built before this existed, or a direct API call all simply
+             * send nothing, and the visit is recorded exactly as before.
+             *
+             * Validated LOOSELY on purpose — `array` and a size cap, with no
+             * per-key rules — which is the same rule, for the same reason, as
+             * SubscribeNewsletterRequest. App\Support\DeviceProfile is the
+             * single place that decides the shape: it trims, bounds and DROPS
+             * what it does not recognise, so a second set of rules here would
+             * be a second definition to keep in step, and the stricter of the
+             * two would start rejecting real visits over a screen size.
+             *
+             * What this rule defends is the one thing DeviceProfile cannot:
+             * a megabyte of JSON arriving before any of it is parsed.
+             */
+            'device'          => ['sometimes', 'array', 'max:24'],
+            'device.*'        => ['nullable'],
         ];
     }
 }

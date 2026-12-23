@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources;
 
+use App\Support\DeviceProfile;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -93,6 +94,22 @@ class SpecialOfferVisitResource extends JsonResource
             'device_type'      => $this->device_type,
             'browser'          => $this->browser,
             'os'               => $this->os,
+
+            /*
+             * The browser's OWN report, and a one-line summary of it, exactly
+             * as NewsletterResource exposes a signup's device.
+             *
+             * The three fields above are parsed from the User-Agent and stay
+             * where they are — the screen's filters query them. These two are
+             * what the browser actually answered, which is a different and
+             * better-founded fact, and the summary is built on the SERVER so
+             * the table, the popover and any export cannot word it three ways.
+             *
+             * `device` is null for a row written before the column existed; the
+             * admin renders that as a dash rather than as an empty table.
+             */
+            'device'           => $this->device,
+            'device_summary'   => DeviceProfile::summary($this->device),
             'consent'          => $this->consent,
 
             // Soft signal: the browser's own zone against the one its address

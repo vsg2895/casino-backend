@@ -9,6 +9,8 @@ use App\Models\Site;
 use App\Models\SpecialOffer;
 use App\Models\SpecialOfferVisit;
 use App\Models\SpecialOfferVisitIp;
+use App\Support\DeviceProfile;
+use App\Support\SchemaGuard;
 use App\Support\UserAgentParser;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -91,6 +93,46 @@ final class SpecialOfferVisitRecorder
                 'os'               => $agent['os'],
                 'consent'          => $payload['consent'] ?? null,
             ])->save();
+
+            /*
+             * WHAT THE VISITOR IS BROWSING ON, as the browser itself reports
+             * it, stored exactly the way the newsletter and the forum store
+             * it — see Newsletter::recordSignupDevice().
+             *
+             * NOT part of the fill() above, and that is the whole point. On a
+             * repeat open the row is REUSED, and a visit that carried no
+             * device block — JavaScript off, a page cached before this
+             * shipped, a direct API call — would then blank a profile we had
+             * already recorded. "We learned nothing this time" is not evidence
+             * that the earlier observation was wrong, so a null is ignored
+             * and a profile only ever replaces a profile.
+             *
+             * SchemaGuard, so the API may be deployed before its migration has
+             * run: a missing column skips the write instead of throwing, and
+             * the visit is still recorded in full.
+             */
+            $client = is_array($payload['device'] ?? null) ? $payload['device'] : null;
+            $profile = DeviceProfile::from($client, $userAgent);
+
+            /*
+             * A REPEAT OPEN MAY ONLY UPGRADE WHAT IS ON FILE, never downgrade
+             * it. This is subtler than "ignore a null profile", and it bit in
+             * testing: with no client block DeviceProfile still returns a
+             * profile built from the User-Agent ALONE, which is non-null and
+             * would happily overwrite a client-hint profile — turning a
+             * recorded "Windows 11" back into the UA's frozen "Windows NT
+             * 10.0". Same browser, same session, strictly worse record.
+             *
+             * So a reused row is rewritten only when this request actually
+             * carried the browser's own report, or when it has nothing on file
+             * yet. A first open writes whatever can be built, because a
+             * UA-only guess still beats an empty column.
+             */
+            $mayWrite = $client !== null || $reused === null || $visit->device === null;
+
+            if ($profile !== null && $mayWrite && SchemaGuard::hasColumn('special_offer_visits', 'device')) {
+                $visit->forceFill(['device' => $profile])->save();
+            }
 
             /*
              * THE REPEAT OPEN, counted and nothing more.
