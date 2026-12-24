@@ -80,6 +80,67 @@ return [
             ? (float) env('WARMUP_MIN_INTERVAL_SECONDS')
             : null,
 
+        /*
+        | THE DAILY CEILING, on top of the per-minute window.
+        |
+        | The hosting provider bounds outgoing SMTP two ways — a connection rate
+        | and a daily total — and the rolling window above only answers the
+        | first. At 4 a minute a day could still carry 5,760 messages, so
+        | without this the provider's own limit would be the one that stopped
+        | the mail, which it does by refusing connections mid-campaign.
+        |
+        | Counted in the SAME cache store and under the SAME lock as the window,
+        | per sending account, so every worker shares one total. The day is
+        | UTC (config('app.timezone')), so the counter rolls at 00:00 UTC.
+        |
+        | WHAT HAPPENS AT THE CEILING: nothing fails and nothing is dropped. A
+        | batch stops where it is and re-queues the addresses it did not reach
+        | for just after midnight — the same hand-off the per-invocation time
+        | budget already uses, pointed at tomorrow instead of at once.
+        |
+        | Zero or a negative number falls back to the default, like the rate
+        | above: there is deliberately no value that switches the cap off.
+        */
+        'max_per_day' => (int) env('WARMUP_EMAILS_PER_DAY', 5000),
+
+        /*
+        | EVERY OTHER SENDING ACCOUNT.
+        |
+        | The two numbers above are the .ENV SMTP MAILBOX'S — the hosting
+        | provider's limits on that one cPanel/mailcow account. They are not
+        | facts about email, and applying them to a provider that does not
+        | share them is a real cost: the .env SendGrid key carries the Bonus
+        | Template campaigns and the post-verification offer, and SendGrid
+        | accepts thousands an hour. Throttling it to the SMTP mailbox's rate
+        | makes those campaigns take days for no reason, and lowering
+        | WARMUP_EMAILS_PER_MINUTE for the SMTP server used to halve them
+        | silently along with it.
+        |
+        | So: an account whose transport is the .env SMTP mailer gets the
+        | numbers above; a stored SendGrid key, the .env SendGrid key, a
+        | Mailgun credential and a stored SMTP server on another host get
+        | these. A stored SMTP server on the SAME host as MAIL_HOST is the
+        | same mailbox and keeps the numbers above — see
+        | App\Support\Mail\SendingAccount.
+        |
+        | `max_per_day` of 0 means NO daily ceiling, which is the default here:
+        | these providers police their own quotas and bill for the overage, and
+        | inventing a second ceiling on top would stop a campaign the operator
+        | has already paid for. That is the opposite of the SMTP mailbox, where
+        | 0 falls back to the default — there, a missing ceiling is a mailbox
+        | getting itself blocked.
+        |
+        | The pacing still applies: `max_emails` here is a real rolling window,
+        | so no provider sees a burst either.
+        */
+        'other_accounts' => [
+
+            'max_emails' => (int) env('OTHER_ACCOUNTS_PER_MINUTE', 8),
+
+            'max_per_day' => (int) env('OTHER_ACCOUNTS_PER_DAY', 0),
+
+        ],
+
     ],
 
     /*

@@ -19,12 +19,23 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class SmtpReceiverSend extends Model
 {
+    /**
+     * Written BEFORE the send, promoted to `sent` once the transport accepts.
+     *
+     * The row has to exist before the attempt — its unique (credential,
+     * receiver, day) index is the duplicate guard — so a row left behind by a
+     * killed worker is unavoidable. What it must not do is claim a delivery
+     * that was never attempted, which is what `sent` from the start did.
+     * A `pending` row older than a few minutes is a crashed attempt.
+     */
+    public const string STATUS_PENDING = 'pending';
+
     public const string STATUS_SENT = 'sent';
     public const string STATUS_FAILED = 'failed';
     public const string STATUS_SKIPPED = 'skipped';
 
     /** @var list<string> */
-    public const array STATUSES = [self::STATUS_SENT, self::STATUS_FAILED, self::STATUS_SKIPPED];
+    public const array STATUSES = [self::STATUS_PENDING, self::STATUS_SENT, self::STATUS_FAILED, self::STATUS_SKIPPED];
 
     protected $fillable = [
         'smtp_credential_id',

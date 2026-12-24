@@ -6,7 +6,9 @@ namespace App\Http\Controllers\Concerns;
 
 use App\Mail\Contracts\SenderOverridable;
 use App\Models\EmailSchedule;
+use App\Services\Mail\WarmupRateLimiter;
 use App\Support\Mail\MailCredential;
+use App\Support\Mail\SendingAccount;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Mail\Mailable;
 use Illuminate\Support\Facades\Log;
@@ -58,6 +60,26 @@ trait SendsAdminTestEmail
         $credential = MailCredential::describe(EmailSchedule::PROVIDER_SMTP, null);
 
         $mailable->usingFromAddress($from);
+
+        /*
+         * COUNTED, NEVER QUEUED.
+         *
+         * This message leaves through the same mailbox a campaign uses, so the
+         * provider counts it against the same per-minute and per-day limits —
+         * and so must we, or the ceiling is a ceiling on bulk only and a busy
+         * day of testing pushes the real total over it.
+         *
+         * But it is NOT paced: an operator is holding a button and watching for
+         * the result, and queueing this behind a campaign's rolling window
+         * would mean waiting out a full minute — or, at the day's ceiling, until
+         * tomorrow — for a test. record() therefore takes a slot without asking
+         * for one. The correction is immediate and lands where it belongs: the
+         * window and the day are that much fuller when the next BATCH asks, and
+         * the batch is the thing that can afford to wait.
+         */
+        app(WarmupRateLimiter::class)
+            ->forAccount(SendingAccount::forMailer($mailer))
+            ->record();
 
         try {
             $sent = Mail::mailer($mailer)->to($to)->send($mailable);

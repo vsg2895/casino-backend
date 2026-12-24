@@ -17,6 +17,12 @@ use App\Models\SmtpCredential;
  * server. The same key used by a schedule and by a receiver campaign is ONE
  * account and shares one quota; that is why both paths name it here, the same
  * way, rather than each inventing a string.
+ *
+ * ONE SERVER IS ONE ACCOUNT, however it was configured. A stored SMTP
+ * credential pointing at the same host as the .env mailbox is not a second
+ * sender — the provider counts connections per server, and two windows on one
+ * server would simply allow twice the rate it permits. {@see forReceiverCredential()}
+ * folds that case onto the .env account rather than minting `smtp-credential:N`.
  */
 final class SendingAccount
 {
@@ -33,13 +39,39 @@ final class SendingAccount
         };
     }
 
-    /** A receiver campaign's credential. */
+    /** A named mailer from config/mail.php — what transactional mail counts against. */
+    public static function forMailer(string $mailer): string
+    {
+        return 'mailer:' . $mailer;
+    }
+
+    /**
+     * A receiver campaign's credential.
+     *
+     * A stored SMTP server whose host is the .env mailbox's host shares that
+     * account's quota — see the class docblock. Compared case-insensitively on
+     * the HOST alone: a different port or username on the same machine is still
+     * the same server to the provider that limits it.
+     */
     public static function forReceiverCredential(ReceiverCampaignCredential $credential): string
     {
         $id = (int) $credential->getKey();
 
-        return $credential instanceof SmtpCredential
-            ? 'smtp-credential:' . $id
-            : $credential->campaignChannel() . ':' . $id;
+        if (! $credential instanceof SmtpCredential) {
+            return $credential->campaignChannel() . ':' . $id;
+        }
+
+        return self::isEnvSmtpHost((string) $credential->host)
+            ? self::forProvider(EmailSchedule::PROVIDER_SMTP, null)
+            : 'smtp-credential:' . $id;
+    }
+
+    /** Is this the host the .env SMTP mailer sends through? */
+    public static function isEnvSmtpHost(string $host): bool
+    {
+        $envHost = trim((string) config('mail.mailers.smtp.host'));
+        $host = trim($host);
+
+        return $envHost !== '' && $host !== '' && strcasecmp($envHost, $host) === 0;
     }
 }

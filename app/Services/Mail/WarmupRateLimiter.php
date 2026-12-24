@@ -81,6 +81,38 @@ use Throwable;
  * records nothing about the outcome. Whether the message left is the sender's
  * business, and a failed send still consumed its slot — which is correct, because
  * the remote host saw the connection either way.
+ *
+ * WHOSE LIMITS, THOUGH. The configured rate and the daily total describe the
+ * .ENV SMTP MAILBOX — what one hosting provider permits one cPanel/mailcow
+ * account. They are not facts about email. An account whose transport is that
+ * mailer gets them ({@see sendsThroughEnvSmtp()}); every other sending account
+ * — the .env SendGrid key behind the Bonus Templates and the post-verification
+ * offer, a stored SendGrid key, a Mailgun credential, an SMTP server on another
+ * host — gets `warmup.rate_limit.other_accounts`, which is paced but has no
+ * daily ceiling by default. Before that split, lowering the SMTP mailbox to 4 a
+ * minute quietly halved SendGrid's campaigns too.
+ *
+ * A DAILY CEILING SITS ON TOP OF THE WINDOW. The provider bounds the day as well
+ * as the minute, and the window cannot see a day: at 4 a minute it would happily
+ * pass 5,760 messages. {@see maxPerDay()} is checked and incremented inside the
+ * SAME locked read-modify-write, so the two limits are one atomic decision and
+ * two workers cannot both take the last message of the day.
+ *
+ * The day's counter is a plain integer under `<window key>:daily:<Y-m-d>`, not a
+ * log of timestamps: nothing needs to know WHEN today's messages went, only how
+ * many, and 5,000 timestamps in a Redis value for every account would be paid on
+ * every send. It expires on its own shortly after midnight, so yesterday's
+ * counter never has to be cleaned up.
+ *
+ * MIDNIGHT IS UTC — config('app.timezone'). The date string comes from
+ * `Carbon::now()`, the same clock as the window, so `Carbon::setTestNow()` moves
+ * the day boundary in tests exactly as it moves the window.
+ *
+ * A DAY REFUSAL IS NOT A WAIT. {@see acquire()} blocks for a full window if it
+ * must — seconds — but RETURNS a refused decision when the day is spent, because
+ * the wait there is hours: a worker sleeping on it would hold a slot in the pool
+ * and be killed by its job timeout long before midnight. The caller re-queues for
+ * tomorrow instead; see {@see \App\Support\Mail\PacedDelivery}.
  */
 final class WarmupRateLimiter
 {
@@ -89,6 +121,9 @@ final class WarmupRateLimiter
 
     /** Prefix of every other account's window. */
     public const string ACCOUNT_KEY_PREFIX = 'send-rate:';
+
+    /** Suffix of the day counter that sits beside a window. */
+    public const string DAILY_KEY_SUFFIX = ':daily:';
 
     /** Held only for the read-modify-write; long enough that a GC pause cannot orphan it. */
     private const int LOCK_SECONDS = 10;
@@ -115,6 +150,19 @@ final class WarmupRateLimiter
      */
     public const int MAX_EMAILS_CEILING = 8;
 
+    /**
+     * Fallback daily ceiling, used when config is unavailable or nonsensical.
+     *
+     * The provider's own daily limit for this mailbox. As with the per-minute
+     * rate, zero or a negative configured value falls back here rather than
+     * meaning "unlimited" — a typo in `.env` must not be able to spend a day's
+     * reputation in an afternoon.
+     */
+    private const int MAX_PER_DAY = 5000;
+
+    /** Kept past midnight so a counter read at 23:59:59.9 is still the right one. */
+    private const int DAILY_TTL_SLACK_SECONDS = 600;
+
     private const int WINDOW_SECONDS = 60;
 
     /** Never spin: a wait rounded down to zero still yields to the clock. */
@@ -126,18 +174,57 @@ final class WarmupRateLimiter
     /** This instance's window; warmup's unless {@see forAccount()} chose another. */
     private string $key = self::WINDOW_KEY;
 
+    /**
+     * The account name behind {@see $key}, which the KEY alone cannot give back
+     * — two accounts can share a window, and `warmup:rate-window` names no
+     * transport at all. It is what decides WHICH limits apply.
+     */
+    private ?string $account = null;
+
     public function __construct(private readonly Repository $cache) {}
 
     /**
-     * A limiter on one sending account's window — same rate, same rules, its own
-     * log. The warmup mailer's account IS the warmup window.
+     * A limiter on one sending account's window — same rules, its own log, and
+     * the limits that belong to that account's transport. The warmup mailer's
+     * account IS the warmup window.
      */
     public function forAccount(string $account): self
     {
         $limiter = clone $this;
         $limiter->key = self::keyForAccount($account);
+        $limiter->account = $account;
 
         return $limiter;
+    }
+
+    /** The account this instance paces — warmup's mailer unless told otherwise. */
+    public function account(): string
+    {
+        return $this->account ?? self::warmupAccount();
+    }
+
+    /**
+     * Does this account send through the .env SMTP mailbox?
+     *
+     * Accounts are named `mailer:<name>` when they are a mailer from
+     * config/mail.php, so the question is whether that mailer's transport is
+     * `smtp` — true for `mailer:smtp` however many names point at it, false for
+     * `sendgrid-env`, `sendgrid:3`, `mailgun:2`, and false for
+     * `smtp-credential:7`, which is a DIFFERENT server with its own allowance
+     * (one on the same host is folded onto this account by
+     * {@see \App\Support\Mail\SendingAccount::forReceiverCredential()}).
+     */
+    public function sendsThroughEnvSmtp(): bool
+    {
+        $account = $this->account();
+
+        if (! str_starts_with($account, 'mailer:')) {
+            return false;
+        }
+
+        $mailer = substr($account, strlen('mailer:'));
+
+        return config("mail.mailers.{$mailer}.transport") === 'smtp';
     }
 
     /** The cache key an account's window lives under. */
@@ -158,10 +245,17 @@ final class WarmupRateLimiter
         return $this->key;
     }
 
-    /** Messages permitted per window, clamped to MAX_EMAILS_CEILING. */
+    /**
+     * Messages permitted per window, clamped to MAX_EMAILS_CEILING.
+     *
+     * The .env SMTP mailbox's configured rate, or the rate for every other
+     * sending account — see the class docblock.
+     */
     public function max(): int
     {
-        $value = (int) config('warmup.rate_limit.max_emails', self::MAX_EMAILS);
+        $value = $this->sendsThroughEnvSmtp()
+            ? (int) config('warmup.rate_limit.max_emails', self::MAX_EMAILS)
+            : (int) config('warmup.rate_limit.other_accounts.max_emails', self::MAX_EMAILS);
 
         return min($value > 0 ? $value : self::MAX_EMAILS, self::MAX_EMAILS_CEILING);
     }
@@ -183,6 +277,71 @@ final class WarmupRateLimiter
         }
 
         return $this->windowSeconds() / $this->max();
+    }
+
+    /**
+     * Messages permitted per calendar day (UTC) for this account, or 0 when the
+     * account has no daily ceiling.
+     *
+     * The .env SMTP mailbox always has one — a missing ceiling there is a
+     * mailbox getting itself blocked, so 0 falls back to the default. Other
+     * accounts default to NO ceiling: those providers police and bill their own
+     * quotas, and a second ceiling invented here would stop a campaign the
+     * operator has already paid for.
+     */
+    public function maxPerDay(): int
+    {
+        if (! $this->sendsThroughEnvSmtp()) {
+            return max(0, (int) config('warmup.rate_limit.other_accounts.max_per_day', 0));
+        }
+
+        $value = (int) config('warmup.rate_limit.max_per_day', self::MAX_PER_DAY);
+
+        return $value > 0 ? $value : self::MAX_PER_DAY;
+    }
+
+    /** Whether a day's total can refuse a send on this account at all. */
+    public function hasDailyCeiling(): bool
+    {
+        return $this->maxPerDay() > 0;
+    }
+
+    /** How many of today's allowance this account has already spent. */
+    public function usedToday(): int
+    {
+        try {
+            return max(0, (int) $this->cache->get($this->dailyKey(), 0));
+        } catch (Throwable $e) {
+            // Fail OPEN, exactly as the window does: a cache that cannot be read
+            // must not stop the mail. Logged, not silent.
+            $this->warnOnceAboutLock($e->getMessage());
+
+            return 0;
+        }
+    }
+
+    /** Whether the day's allowance is gone. Diagnostics and pre-checks. */
+    public function dayExhausted(): bool
+    {
+        return $this->hasDailyCeiling() && $this->usedToday() >= $this->maxPerDay();
+    }
+
+    /**
+     * When sending may resume after the day's ceiling — just past midnight UTC.
+     *
+     * Half a minute into the new day rather than exactly on it, so a clock a
+     * second behind the one that wrote the counter cannot wake a batch into the
+     * same exhausted day and have it bounce straight back.
+     */
+    public function resumesAt(): Carbon
+    {
+        return Carbon::now()->addDay()->startOfDay()->addSeconds(30);
+    }
+
+    /** The key today's counter lives under. */
+    public function dailyKey(): string
+    {
+        return $this->key . self::DAILY_KEY_SUFFIX . Carbon::now()->toDateString();
     }
 
     /** Length of the rolling window, in seconds. */
@@ -227,6 +386,13 @@ final class WarmupRateLimiter
                 return $decision;
             }
 
+            // The DAY is what refused, and midnight is not a wait — it is a
+            // re-queue. Handed back unallowed for the caller to act on; every
+            // caller checks `allowed` before sending.
+            if ($decision->dayExhausted) {
+                return $decision;
+            }
+
             // A refusal can never need longer than the window itself: the oldest
             // timestamp in it is at most `window` seconds old. Clamping means a
             // corrupt or clock-skewed entry delays one message rather than
@@ -244,18 +410,20 @@ final class WarmupRateLimiter
     }
 
     /**
-     * Take a slot if the window has room. Never blocks.
+     * Take a slot if the window and the day have room. Never blocks.
      *
      * An allowed decision has already recorded the send.
+     *
+     * `$force` records the send WITHOUT asking — see {@see record()}.
      */
-    public function attempt(): RateLimitDecision
+    public function attempt(bool $force = false): RateLimitDecision
     {
         $store = $this->cache->getStore();
 
         if (! $store instanceof LockProvider) {
             // No store this project supports lands here. If one ever does, a
             // slightly loose window beats refusing to send at all.
-            return $this->decide();
+            return $this->decide($force);
         }
 
         $lock = $store->lock($this->key . ':lock', self::LOCK_SECONDS);
@@ -265,20 +433,39 @@ final class WarmupRateLimiter
         } catch (LockTimeoutException) {
             $this->warnOnceAboutLock();
 
-            return $this->decide();
+            return $this->decide($force);
         } catch (Throwable $e) {
             // An unreachable cache store must not stop a warmup run; the window
             // read below will fail open for the same reason.
             $this->warnOnceAboutLock($e->getMessage());
 
-            return $this->decide();
+            return $this->decide($force);
         }
 
         try {
-            return $this->decide();
+            return $this->decide($force);
         } finally {
             $this->release($lock);
         }
+    }
+
+    /**
+     * Count a message that is being sent REGARDLESS of this limiter.
+     *
+     * Transactional mail — the admin "Send test" buttons, a password reset —
+     * goes out through the same mailbox and is just as visible to the provider,
+     * so it has to be in the totals or the ceiling is a ceiling on bulk only.
+     * But it is sent while a person waits for the page to come back, so it can
+     * neither queue behind a campaign nor be refused: one reset email that
+     * never arrives costs more than one message of overshoot.
+     *
+     * So it RECORDS without asking. The effect on bulk is immediate and
+     * self-correcting — the window and the day are that much fuller when the
+     * next batch asks, and the batch is what waits.
+     */
+    public function record(): RateLimitDecision
+    {
+        return $this->attempt(force: true);
     }
 
     /**
@@ -289,7 +476,14 @@ final class WarmupRateLimiter
         return count($this->window((int) Carbon::now()->getPreciseTimestamp(3)));
     }
 
-    /** Drop the window. For tests and for an operator starting a run from clean. */
+    /**
+     * Drop the window. For tests and for an operator starting a run from clean.
+     *
+     * Deliberately does NOT clear the day's counter: the window is a pacing
+     * device an operator may legitimately want to start fresh, while the day is
+     * the provider's limit and clearing it would hand back an allowance that
+     * was genuinely spent. {@see resetDay()} exists for tests, and says so.
+     */
     public function reset(): void
     {
         try {
@@ -300,17 +494,61 @@ final class WarmupRateLimiter
     }
 
     /**
+     * Drop today's counter. FOR TESTS, and for an operator who has genuinely
+     * moved the mailbox to another provider mid-day.
+     */
+    public function resetDay(): void
+    {
+        try {
+            $this->cache->forget($this->dailyKey());
+        } catch (Throwable $e) {
+            Log::warning('[Warmup] Could not reset the daily send counter', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
      * Prune, count, and append if there is room.
      *
      * Must run under the lock — see the class docblock.
      */
-    private function decide(): RateLimitDecision
+    private function decide(bool $force = false): RateLimitDecision
     {
         $max = $this->max();
         $windowMs = $this->windowSeconds() * 1000;
         $nowMs = (int) Carbon::now()->getPreciseTimestamp(3);
 
         $timestamps = $this->window($nowMs);
+
+        /*
+         * THE DAY, FIRST — it is the hardest of the three limits and the only
+         * one no amount of waiting inside this job can clear. Checked before
+         * the spacing so a batch at the ceiling is told to come back tomorrow
+         * rather than being asked to wait 15 seconds for a slot it then cannot
+         * have either.
+         *
+         * `$force` skips every refusal: see record().
+         */
+        $dailyMax = $this->maxPerDay();
+        $usedToday = $this->usedToday();
+
+        // Still COUNTED when there is no ceiling — "how much has this account
+        // sent today" is worth being able to answer for every provider — but
+        // only the account that has one can be refused by it.
+        if (! $force && $dailyMax > 0 && $usedToday >= $dailyMax) {
+            return RateLimitDecision::dayExhausted(
+                $usedToday,
+                $dailyMax,
+                (float) Carbon::now()->diffInSeconds($this->resumesAt(), absolute: true),
+            );
+        }
+
+        if ($force) {
+            $timestamps[] = $nowMs;
+            $this->store($timestamps);
+            $usedToday = $this->countDay();
+
+            return RateLimitDecision::allowed(count($timestamps), $max, $usedToday, $dailyMax);
+        }
 
         // The spacing rule: too soon after the newest send, whatever the window
         // holds. Checked first, because when it refuses the window may well have
@@ -325,8 +563,12 @@ final class WarmupRateLimiter
         if (count($timestamps) < $max) {
             $timestamps[] = $nowMs;
             $this->store($timestamps);
+            // Both counters move together, under this one lock. A send that is
+            // in the window but not in the day would let a restart of the
+            // worker spend the day twice over.
+            $usedToday = $this->countDay();
 
-            return RateLimitDecision::allowed(count($timestamps), $max);
+            return RateLimitDecision::allowed(count($timestamps), $max, $usedToday, $dailyMax);
         }
 
         // Refused. The earliest free moment is when the oldest recorded send
@@ -380,6 +622,42 @@ final class WarmupRateLimiter
         sort($timestamps);
 
         return $timestamps;
+    }
+
+    /**
+     * Add one to today's counter and return the new total.
+     *
+     * `add()` then `increment()` rather than a bare increment: on most stores
+     * incrementing a key that does not exist yet creates it with NO expiry, and
+     * a dateless counter would sit in Redis for good. add() seeds it with the
+     * TTL and only wins when the key is absent, so exactly one caller sets the
+     * lifetime and every other one increments.
+     */
+    private function countDay(): int
+    {
+        $ttl = $this->dailyTtlSeconds();
+
+        try {
+            if ($this->cache->add($this->dailyKey(), 1, $ttl)) {
+                return 1;
+            }
+
+            return max(1, (int) $this->cache->increment($this->dailyKey()));
+        } catch (Throwable $e) {
+            // Same fail-open trade as the window: the day under-counts by one
+            // and sending continues.
+            $this->warnOnceAboutLock($e->getMessage());
+
+            return 0;
+        }
+    }
+
+    /** Seconds from now until the counter may be discarded. */
+    private function dailyTtlSeconds(): int
+    {
+        $toMidnight = (int) Carbon::now()->diffInSeconds(Carbon::now()->endOfDay(), absolute: true);
+
+        return $toMidnight + self::DAILY_TTL_SLACK_SECONDS;
     }
 
     /** @param list<int> $timestamps */

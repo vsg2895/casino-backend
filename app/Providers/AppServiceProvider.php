@@ -21,6 +21,8 @@ use App\Policies\CmsPagePolicy;
 use App\Repositories\CmsPageRepository;
 use App\Repositories\Contracts\CmsPageRepositoryInterface;
 use App\Services\Mail\Transport\{MailgunApiTransport, SendgridClickTrackingClient};
+use App\Services\Mail\WarmupRateLimiter;
+use App\Support\Mail\SendingAccount;
 use App\Support\Seo\SeoResolver;
 use App\Services\SiteContentResolver;
 use App\Services\VisitorIpResolver;
@@ -355,6 +357,15 @@ class AppServiceProvider extends ServiceProvider
          */
         ResetPassword::toMailUsing(static function (object $notifiable, string $token) use ($resetUrl): MailMessage {
             $minutes = config('auth.passwords.users.expire', 60);
+
+            // Counted against the mailbox's send limits, never delayed by them:
+            // this goes out through the same server as the campaigns, so it has
+            // to be in the totals, but an admin locked out cannot wait for a
+            // rolling window. Same rule as the "Send test" buttons —
+            // App\Http\Controllers\Concerns\SendsAdminTestEmail.
+            app(WarmupRateLimiter::class)
+                ->forAccount(SendingAccount::forMailer((string) config('mail.password_reset_mailer')))
+                ->record();
 
             return (new MailMessage)
                 ->mailer((string) config('mail.password_reset_mailer'))

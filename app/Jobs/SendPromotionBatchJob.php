@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Exceptions\DailySendQuotaReached;
 use App\Exceptions\PromotionMailerException;
 use App\Models\EmailSchedule;
 use App\Models\Newsletter;
@@ -330,10 +331,10 @@ class SendPromotionBatchJob implements ShouldQueue
         foreach ($recipients as $index => $recipient) {
             $email = (string) $recipient->email;
 
-            // Out of time for this invocation: everything from here on goes
-            // to a new batch, including this address — nothing was attempted
-            // for it and no slot was taken.
-            if ($pacer->budgetSpent()) {
+            // Out of time for this invocation, or out of the day's allowance:
+            // everything from here on goes to a new batch, including this
+            // address — nothing was attempted for it and no slot was taken.
+            if ($pacer->budgetSpent() || ! $pacer->dayHasRoom()) {
                 $deferred = $recipients->slice((int) $index)->pluck('email')->map(static fn ($e): string => (string) $e)->values()->all();
 
                 break;
@@ -371,6 +372,14 @@ class SendPromotionBatchJob implements ShouldQueue
                     $pacer->send($mailer, $email, $mailable->usingFromAddress($fromAddress));
                     $attempts[$email] = PromotionEmailHistory::STATUS_SUCCESS;
                     $sent++;
+                } catch (DailySendQuotaReached) {
+                    // The day's ceiling, reached between the check above and
+                    // this send. Nothing was attempted for this address, so it
+                    // is deferred — never recorded as failed, which would put a
+                    // permanent error on a message nobody tried to send.
+                    $deferred = $recipients->slice((int) $index)->pluck('email')->map(static fn ($e): string => (string) $e)->values()->all();
+
+                    break;
                 } catch (Throwable $e) {
                     // This address was attempted exactly once. Don't abort the
                     // batch or fail the job for one bad recipient — log it,
@@ -420,7 +429,11 @@ class SendPromotionBatchJob implements ShouldQueue
         // flight while the attempts before it are only in memory. The same
         // batch, the same schedule — a continuation, not a retry.
         if ($deferred !== []) {
-            self::dispatch(
+            // Out of TIME, the continuation runs at once; out of the DAY'S
+            // ALLOWANCE, just past midnight. Neither drops an address.
+            $resumeAt = $pacer->dayExhausted() ? $pacer->resumeAt() : null;
+
+            $pending = self::dispatch(
                 $this->siteId,
                 $deferred,
                 $this->provider,
@@ -429,11 +442,18 @@ class SendPromotionBatchJob implements ShouldQueue
                 $this->scheduleId,
             );
 
-            Log::info('[Schedule] Time budget reached; remaining addresses re-queued.', [
-                'site_id'     => $this->siteId,
-                'schedule_id' => $this->scheduleId,
-                'requeued'    => count($deferred),
-            ]);
+            if ($resumeAt !== null) {
+                $pending->delay($resumeAt);
+            }
+
+            Log::info($resumeAt !== null
+                ? '[Schedule] Daily quota reached; remaining addresses deferred to tomorrow.'
+                : '[Schedule] Time budget reached; remaining addresses re-queued.', [
+                    'site_id'     => $this->siteId,
+                    'schedule_id' => $this->scheduleId,
+                    'requeued'    => count($deferred),
+                    'resume_at'   => $resumeAt?->toDateTimeString(),
+                ]);
         }
     }
 

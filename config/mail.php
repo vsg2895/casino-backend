@@ -183,7 +183,29 @@ return [
             'port' => env('MAIL_PORT', 2525),
             'username' => env('MAIL_USERNAME'),
             'password' => env('MAIL_PASSWORD'),
-            'timeout' => null,
+            /*
+             * Seconds one SMTP operation may hang. NOT null.
+             *
+             * null hands the socket to PHP's `default_socket_timeout` — 60 s on
+             * a stock build, and unbounded on some. That mattered once sending
+             * became paced: a batch stops taking new addresses when its time
+             * budget is nearly spent, and the budget can only hold back a
+             * reserve for the send already in flight if that send has a known
+             * worst case. With no timeout here the reserve was a guess, and a
+             * batch that overran was KILLED by its job timeout and retried —
+             * re-sending every address it had already delivered.
+             *
+             * 20 s is past any healthy exchange with this mailbox (the whole
+             * conversation is milliseconds on a working link) and well inside
+             * the reserve PacedDelivery holds back, which is computed from this
+             * value. Raising it means raising the reserve, which buys fewer
+             * messages per job invocation; the two move together on purpose.
+             *
+             * A real network stall now surfaces as one failed address in the
+             * history after 20 s, which is what it is, instead of a worker
+             * parked on a dead socket.
+             */
+            'timeout' => (int) env('MAIL_SMTP_TIMEOUT', 20),
             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
         ],
 

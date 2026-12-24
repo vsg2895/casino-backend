@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Notifications;
 
+use App\Services\Mail\WarmupRateLimiter;
+use App\Support\Mail\SendingAccount;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -41,6 +43,12 @@ class PasswordChanged extends Notification implements ShouldQueue
 
     public function toMail(object $notifiable): MailMessage
     {
+        // Counted against the mailbox's limits without waiting on them — the
+        // same rule every transactional message through this server follows.
+        app(WarmupRateLimiter::class)
+            ->forAccount(SendingAccount::forMailer((string) config('mail.password_reset_mailer')))
+            ->record();
+
         return (new MailMessage())
             // The same dedicated mailer the reset mail uses. It is pinned rather
             // than inherited because the default MAIL_MAILER is `log` in several

@@ -65,6 +65,25 @@ use Throwable;
  * rate-limit slot. A 5xx, or a second temporary failure, is recorded as failed
  * as before — and a failed address stays eligible for the next run anyway.
  *
+ * A DAILY CEILING, as well as the per-minute one. When the mailbox has spent
+ * its allowance for the day the batch stops where it is and re-queues the rest
+ * for just after midnight — the same hand-off the time budget uses, pointed at
+ * tomorrow. Nothing fails and no address is dropped.
+ *
+ * IDEMPOTENT ACROSS A RETRY. The budget above is what normally keeps this job
+ * inside its timeout, but a worker can still die mid-batch (OOM, a deploy, a
+ * killed container), and `$tries = 2` then re-runs the SAME payload. Nothing in
+ * this job used to re-read what the first attempt had already done — the
+ * cooldown filter runs at fan-out, not here — so every address it had reached
+ * was mailed a second time. A retry now reads the run's own
+ * `warmup_send_recipients` rows first and skips the addresses already recorded
+ * against this run. Only on a retry: the first attempt pays no query.
+ *
+ * It is a best-effort guard, not a transaction: attempts are flushed to that
+ * table in blocks (`history_flush_size`), so a kill can still lose up to one
+ * block of records and re-send those. Narrowing that window means a smaller
+ * flush size and more INSERTs — the trade the flush size exists to make.
+ *
  * Runs on the LOW queue, like the fan-out that dispatched it.
  */
 class SendWarmupBatchJob implements ShouldQueue
@@ -177,6 +196,7 @@ class SendWarmupBatchJob implements ShouldQueue
         $sent = 0;
         $failed = 0;
         $attempted = 0;
+        $dayExhausted = false;
 
         // Wall-clock budget for THIS invocation, not for the batch: whatever is
         // left over when it runs out goes back on the queue. Measured from the
@@ -189,6 +209,12 @@ class SendWarmupBatchJob implements ShouldQueue
         $deferred = [];
         $cancelled = false;
 
+        // What a previous attempt of THIS job already reached. Empty on the
+        // first attempt, which is every normal run and every continuation
+        // batch — those are fresh jobs, not retries, so they pay no query.
+        $alreadyAttempted = $this->alreadyAttempted();
+        $duplicatesSkipped = 0;
+
         /** @var list<array<string, mixed>> $buffer */
         $buffer = [];
 
@@ -199,6 +225,25 @@ class SendWarmupBatchJob implements ShouldQueue
             if ($attempted > 0 && $this->budgetSpent($startedAtMs, $budget)) {
                 // Everything from here on, INCLUDING this address: nothing was
                 // attempted for it and no slot was taken for it.
+                $deferred = array_values(array_slice($this->emails, (int) $index));
+
+                break;
+            }
+
+            // A retry of a batch that died part way through: this address is
+            // already in the run's history, so it has already had its message.
+            // Checked before the limiter, so a skip costs no slot.
+            if (isset($alreadyAttempted[(string) $email])) {
+                $duplicatesSkipped++;
+
+                continue;
+            }
+
+            // Out of allowance for the day. Everything from here on waits for
+            // tomorrow rather than failing — checked before the limiter so no
+            // slot is taken for an address that is not going out.
+            if ($limiter->dayExhausted()) {
+                $dayExhausted = true;
                 $deferred = array_values(array_slice($this->emails, (int) $index));
 
                 break;
@@ -216,6 +261,23 @@ class SendWarmupBatchJob implements ShouldQueue
                     ]);
                 },
             );
+
+            // acquire() waits out a MINUTE's refusal itself; it returns
+            // unallowed only when the DAY is spent, which another worker may
+            // have done since the check above. Midnight is not something to
+            // sleep through inside a job, so the rest is deferred.
+            if (! $decision->allowed) {
+                $dayExhausted = true;
+                $deferred = array_values(array_slice($this->emails, (int) $index));
+
+                Log::info('[Warmup] Daily send quota reached; the rest of the batch waits for tomorrow.', [
+                    'warmup_send_id' => $this->warmupSendId,
+                    'daily'          => $decision->dailyOccupancy(),
+                    'deferred'       => count($deferred),
+                ]);
+
+                break;
+            }
 
             // Cancellation, checked AFTER the wait rather than before it.
             //
@@ -305,19 +367,23 @@ class SendWarmupBatchJob implements ShouldQueue
 
         // One line per batch, not per recipient.
         Log::info('[Warmup] Chunk completed.', [
-            'warmup_send_id' => $this->warmupSendId,
-            'site_id'        => $site->id,
-            'template'       => $this->template,
-            'sent'           => $sent,
-            'failed'         => $failed,
-            'total'          => count($this->emails),
-            'attempted'      => $attempted,
-            'deferred'       => count($deferred),
-            'rate_window'    => $limiter->max().' per '.$limiter->windowSeconds().'s',
+            'warmup_send_id'     => $this->warmupSendId,
+            'site_id'            => $site->id,
+            'template'           => $this->template,
+            'sent'               => $sent,
+            'failed'             => $failed,
+            'total'              => count($this->emails),
+            'attempted'          => $attempted,
+            'deferred'           => count($deferred),
+            // Non-zero only on a retry, and worth seeing when it happens: it
+            // is the count of duplicate messages this guard prevented.
+            'already_attempted'  => $duplicatesSkipped,
+            'rate_window'        => $limiter->max().' per '.$limiter->windowSeconds().'s',
+            'daily'              => $limiter->usedToday().'/'.$limiter->maxPerDay(),
         ]);
 
         if ($deferred !== []) {
-            $this->requeue($deferred);
+            $this->requeue($deferred, $dayExhausted ? $limiter->resumesAt() : null);
 
             // Deliberately no completion line here: the run is not finished, it is
             // continuing in another job.
@@ -389,16 +455,79 @@ class SendWarmupBatchJob implements ShouldQueue
      * and not a new mechanism. `queued_count` on the run is untouched, because
      * these addresses were already counted when the fan-out queued them.
      *
+     * `$resumeAt` is set when the DAY'S allowance ran out rather than the
+     * invocation's clock: the continuation then waits for just past midnight
+     * instead of starting at once and immediately deferring again.
+     *
      * @param  list<string>  $emails
      */
-    private function requeue(array $emails): void
+    private function requeue(array $emails, ?Carbon $resumeAt = null): void
     {
-        self::dispatch($emails, $this->siteId, $this->template, $this->warmupSendId);
+        $pending = self::dispatch($emails, $this->siteId, $this->template, $this->warmupSendId);
 
-        Log::info('[Warmup] Time budget reached; remaining addresses re-queued.', [
+        if ($resumeAt !== null) {
+            $pending->delay($resumeAt);
+        }
+
+        Log::info($resumeAt !== null
+            ? '[Warmup] Daily quota reached; remaining addresses deferred to tomorrow.'
+            : '[Warmup] Time budget reached; remaining addresses re-queued.', [
             'warmup_send_id' => $this->warmupSendId,
             'requeued'       => count($emails),
+            'resume_at'      => $resumeAt?->toDateTimeString(),
         ]);
+    }
+
+    /**
+     * Addresses of THIS payload that a previous attempt of THIS job already
+     * recorded against the run — keyed for an O(1) lookup in the loop.
+     *
+     * Only on a retry. `attempts()` is 1 the first time a job runs, and a
+     * continuation batch is a NEW job that starts at 1 again, so the normal
+     * path never issues this query. A retry issues exactly one, indexed on
+     * `warmup_send_id`.
+     *
+     * Status is not considered: a FAILED attempt was still an attempt, and the
+     * address is eligible for the next run anyway because only delivered rows
+     * advance `last_sent_at`. Retrying it inside the same run would mean a
+     * second message to someone the server has just rejected.
+     *
+     * @return array<string, true>
+     */
+    private function alreadyAttempted(): array
+    {
+        if ($this->attempts() < 2 || $this->emails === []) {
+            return [];
+        }
+
+        try {
+            $seen = WarmupSendRecipient::query()
+                ->where('warmup_send_id', $this->warmupSendId)
+                ->whereIn('email', $this->emails)
+                ->pluck('email')
+                ->all();
+        } catch (Throwable $e) {
+            // Fail CLOSED is not an option — it would stop the run — so fail
+            // open and say so: at worst the retry re-sends what it already did,
+            // which is the behaviour this guard replaced.
+            Log::warning('[Warmup] Could not read the run history before a retry; duplicate protection is off for this batch', [
+                'warmup_send_id' => $this->warmupSendId,
+                'error'          => $e->getMessage(),
+            ]);
+
+            return [];
+        }
+
+        if ($seen !== []) {
+            Log::info('[Warmup] Retry of a part-finished batch; addresses already attempted will be skipped.', [
+                'warmup_send_id' => $this->warmupSendId,
+                'attempt'        => $this->attempts(),
+                'already_sent'   => count($seen),
+                'payload'        => count($this->emails),
+            ]);
+        }
+
+        return array_fill_keys(array_map(static fn ($e): string => (string) $e, $seen), true);
     }
 
     /**

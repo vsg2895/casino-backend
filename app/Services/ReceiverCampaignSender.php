@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Contracts\ReceiverCampaignCredential;
 use App\Mail\MailgunReceiverMessage;
 use App\Models\MailgunSuppression;
+use App\Exceptions\DailySendQuotaReached;
 use App\Support\Mail\PacedDelivery;
 use App\Support\Mail\SendingAccount;
 use Illuminate\Contracts\Mail\Mailer;
@@ -45,8 +46,12 @@ final class ReceiverCampaignSender
      * spent the receivers not yet reached come back in `deferred` for the
      * calling job to re-queue. A skipped receiver takes no slot.
      *
+     * The day's ceiling defers rather than fails, exactly as the time budget
+     * does: `deferred` comes back the same way and `resume_at` says the
+     * follow-up belongs after midnight instead of at once.
+     *
      * @param  list<int>  $receiverIds
-     * @return array{requested:int,eligible:int,sent:int,failed:int,skipped:int,suppressed:int,deferred:list<int>,duration_ms:int}
+     * @return array{requested:int,eligible:int,sent:int,failed:int,skipped:int,suppressed:int,deferred:list<int>,resume_at:?string,duration_ms:int}
      */
     public function sendChunk(
         ReceiverCampaignCredential $credential,
@@ -94,9 +99,12 @@ final class ReceiverCampaignSender
 
         try {
             foreach ($receivers as $index => $receiver) {
-                // Out of time for this invocation: this receiver and the rest go
-                // back to the caller BEFORE any claim or slot is taken for them.
-                if ($pacer->budgetSpent()) {
+                // Out of time for this invocation, or out of the day's
+                // allowance: this receiver and the rest go back to the caller
+                // BEFORE any claim or slot is taken for them. Checking the day
+                // here is what stops a receiver burning its once-a-day claim on
+                // a message that is not going out today.
+                if ($pacer->budgetSpent() || ! $pacer->dayHasRoom()) {
                     $deferred = $receivers->slice((int) $index)->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
 
                     break;
@@ -114,16 +122,32 @@ final class ReceiverCampaignSender
                     continue;
                 }
 
-                // The per-channel history row doubles as this channel's own
-                // duplicate guard. A conflict here after winning the daily claim
-                // is possible only on a retry within the same second, and is
-                // treated the same way: skip, never send twice.
+                /*
+                 * The per-channel history row doubles as this channel's own
+                 * duplicate guard, so it is written BEFORE the send: the unique
+                 * (credential, receiver, day) index is what makes a retry or a
+                 * second worker skip instead of mailing twice.
+                 *
+                 * WRITTEN AS `pending`, NOT `sent`. It used to say `sent` from
+                 * the start and be corrected to `failed` in the catch below —
+                 * which is accurate right up until the process does not reach
+                 * the catch. A worker killed between this INSERT and the send
+                 * (its own job timeout, OOM, a deploy) left a row claiming a
+                 * message had been delivered when nothing had been attempted,
+                 * and that row is what the operator reads. `pending` can only
+                 * ever overstate how far the attempt got, never that it
+                 * succeeded, and it is promoted to `sent` below by the same
+                 * code that knows the transport accepted the message.
+                 *
+                 * The guard is unchanged: the row — whatever its status —
+                 * occupies the day's slot the moment it exists.
+                 */
                 try {
                     $claimId = DB::table($historyTable)->insertGetId([
                         $historyColumn  => $credentialId,
                         $receiverColumn => $receiver->id,
                         'email'         => $receiver->email,
-                        'status'        => 'sent',
+                        'status'        => 'pending',
                         'sent_at'       => now(),
                         'sent_on'       => $today,
                         'created_at'    => now(),
@@ -138,6 +162,13 @@ final class ReceiverCampaignSender
                 try {
                     $pacer->send($mailer, (string) $receiver->email, new MailgunReceiverMessage($credential, $receiver));
 
+                    // The transport accepted it: now the row may say so.
+                    DB::table($historyTable)->where('id', $claimId)->update([
+                        'status'     => 'sent',
+                        'sent_at'    => now(),
+                        'updated_at' => now(),
+                    ]);
+
                     // Counters advance per receiver, immediately — not once per
                     // batch. A crash mid-chunk must not leave everyone eligible
                     // again on the next run.
@@ -151,6 +182,32 @@ final class ReceiverCampaignSender
                         ]);
 
                     $sent++;
+                } catch (DailySendQuotaReached) {
+                    /*
+                     * The day's ceiling, reached between the check above and
+                     * this send. Nothing was attempted for this receiver, so
+                     * its history row is removed rather than marked failed —
+                     * leaving it would hold today's claim against a message
+                     * that never went, and block the retry after midnight from
+                     * a fresh claim only if it ran before the date rolled.
+                     * Deleting keeps the record honest: no attempt, no row.
+                     */
+                    try {
+                        DB::table($historyTable)->where('id', $claimId)->delete();
+                        DB::table($claimsTable)
+                            ->where($receiverColumn, $receiver->id)
+                            ->where('claim_on', $today)
+                            ->where('channel', $credential->campaignChannel())
+                            ->where('credential_id', $credentialId)
+                            ->delete();
+                    } catch (Throwable) {
+                        // Worst case the receiver rests until tomorrow, which is
+                        // when the deferred batch runs anyway.
+                    }
+
+                    $deferred = $receivers->slice((int) $index)->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
+
+                    break;
                 } catch (Throwable $e) {
                     $failed++;
                     $message = $e->getMessage();
@@ -203,6 +260,9 @@ final class ReceiverCampaignSender
             'skipped'     => $skipped,
             'suppressed'  => $suppressed,
             'deferred'    => $deferred,
+            // Set only when the DAY stopped the chunk: the caller delays the
+            // follow-up until then instead of re-queueing it at once.
+            'resume_at'   => $pacer->dayExhausted() ? $pacer->resumeAt()->toDateTimeString() : null,
             'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
         ];
     }

@@ -8,6 +8,7 @@ use App\Models\SmtpCredential;
 use App\Services\Mail\PromotionMailerFactory;
 use App\Services\ReceiverCampaignSender;
 use Illuminate\Bus\Queueable;
+use Illuminate\Support\Carbon;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
@@ -84,6 +85,8 @@ class SendSmtpReceiverBatchJob implements ShouldQueue
         $stats = $sender->sendChunk($credential, $mailer, $this->receiverIds, $this->timeout);
         $deferred = $stats['deferred'];
         $stats['deferred'] = count($deferred);
+        // Set only when the DAY'S allowance stopped the chunk, not the clock.
+        $resumeAt = $stats['resume_at'] ?? null;
 
         Log::info('SMTP receiver batch finished', [
             'smtp_credential_id' => $credential->id,
@@ -96,11 +99,19 @@ class SendSmtpReceiverBatchJob implements ShouldQueue
         // did not reach go to a new batch of the same credential. Each kept its
         // place — no claim and no slot was taken for them.
         if ($deferred !== []) {
-            self::dispatch($credential->id, $deferred);
+            // Out of TIME, the follow-up runs at once; out of the day's
+            // ALLOWANCE, just past midnight. No receiver is dropped either way,
+            // and neither case is a failure.
+            $pending = self::dispatch($credential->id, $deferred);
 
-            Log::info('SMTP receiver batch: time budget reached; remaining receivers re-queued', [
+            if ($resumeAt !== null) {
+                $pending->delay(Carbon::parse($resumeAt));
+            }
+
+            Log::info('SMTP receiver batch: ' . ($resumeAt !== null ? 'daily quota reached; remaining receivers deferred to tomorrow' : 'time budget reached; remaining receivers re-queued'), [
                 'credential_id' => $credential->id,
                 'requeued'      => count($deferred),
+                'resume_at'     => $resumeAt,
             ]);
         }
     }

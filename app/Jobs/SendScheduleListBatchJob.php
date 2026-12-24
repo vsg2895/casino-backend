@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Exceptions\DailySendQuotaReached;
 use App\Exceptions\PromotionMailerException;
 use App\Models\CampaignReceiver;
 use App\Models\Contracts\TokenAddressable;
@@ -262,9 +263,13 @@ class SendScheduleListBatchJob implements ShouldQueue
             $email = (string) $recipient->email;
             $id = (int) $recipient->id;
 
-            // Out of time: everything from here on — this address included,
-            // before its claim or a slot was taken — goes to a new batch.
-            if ($pacer->budgetSpent()) {
+            // Out of time for this invocation, or out of allowance for the
+            // day: everything from here on — this address included, before its
+            // claim or a slot was taken — goes to a new batch. The day is
+            // checked here as well as inside the send so an address at the
+            // ceiling does not burn its once-a-day claim on a message that is
+            // not going out today.
+            if ($pacer->budgetSpent() || ! $pacer->dayHasRoom()) {
                 $deferred = $recipients->slice((int) $index)->pluck('id')->map(static fn ($v): int => (int) $v)->values()->all();
 
                 break;
@@ -334,6 +339,20 @@ class SendScheduleListBatchJob implements ShouldQueue
                     $delivered[] = $email;
                     $deliveredIds[] = (int) $id;
                     $sent++;
+                } catch (DailySendQuotaReached) {
+                    /*
+                     * The day's ceiling, reached between the check above and
+                     * this send — another worker took the last message. NOTHING
+                     * was attempted for this address, so it is NOT a failure:
+                     * recording one would put a permanent error on an address
+                     * nobody tried to mail, and would start its cooldown.
+                     *
+                     * It goes back on the deferred list with everyone after it,
+                     * and the follow-up batch is queued for after midnight.
+                     */
+                    $deferred = $recipients->slice((int) $index)->pluck('id')->map(static fn ($v): int => (int) $v)->values()->all();
+
+                    break;
                 } catch (Throwable $e) {
                     // One bad address never aborts the batch or triggers a retry
                     // that would re-send to everyone before it.
@@ -373,13 +392,25 @@ class SendScheduleListBatchJob implements ShouldQueue
 
         // History is written above, so the continuation never runs ahead of it.
         if ($deferred !== []) {
-            self::dispatch($this->scheduleId, $this->siteId, $this->audience, $deferred, $this->provider, $this->credentialId);
+            // Out of TIME, the follow-up runs at once; out of the DAY'S
+            // ALLOWANCE, it runs just past midnight. Nothing is dropped and
+            // nothing fails either way — the only difference is when.
+            $resumeAt = $pacer->dayExhausted() ? $pacer->resumeAt() : null;
 
-            Log::info('[Schedule] Time budget reached; remaining addresses re-queued.', [
-                'schedule_id' => $this->scheduleId,
-                'audience'    => $this->audience,
-                'requeued'    => count($deferred),
-            ]);
+            $pending = self::dispatch($this->scheduleId, $this->siteId, $this->audience, $deferred, $this->provider, $this->credentialId);
+
+            if ($resumeAt !== null) {
+                $pending->delay($resumeAt);
+            }
+
+            Log::info($resumeAt !== null
+                ? '[Schedule] Daily quota reached; remaining addresses deferred to tomorrow.'
+                : '[Schedule] Time budget reached; remaining addresses re-queued.', [
+                    'schedule_id' => $this->scheduleId,
+                    'audience'    => $this->audience,
+                    'requeued'    => count($deferred),
+                    'resume_at'   => $resumeAt?->toDateTimeString(),
+                ]);
         }
     }
 
