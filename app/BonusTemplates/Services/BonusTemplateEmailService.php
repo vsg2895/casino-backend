@@ -170,6 +170,19 @@ final class BonusTemplateEmailService
                 ? $replace($template->cta_button_url)
                 : $offerUrl,
 
+            /*
+             * "See more" — the one button with NO fallback destination, and
+             * no inheritance from the branding row either.
+             *
+             * Every other button here falls back to `$offerUrl`, because it is
+             * about the offer and would otherwise be a dead control. This one
+             * exists to point somewhere ELSE; defaulted to the offer it would
+             * be a duplicate of the CTA directly above it, which is worse than
+             * absent. Empty on either half and the Blades draw nothing.
+             */
+            'see_more_button_text' => $replace($template->see_more_button_text),
+            'see_more_button_url'  => $replace($template->see_more_button_url),
+
             // Footer identity — inherited from the branding row when the
             // campaign has not overridden it, exactly as before.
             'postal_address'          => $this->inherit($template, $branding, 'postal_address', $replace),

@@ -47,6 +47,18 @@
 
     $showFooterLinks = ($show['footer_links'] ?? true) && count($footerLinks) > 0;
 
+    /*
+     * "See more" — the only global button this layout draws.
+     *
+     * The top button and the CTA are deliberately absent here: every offer is
+     * a row with its own button, and a global one above them would read as a
+     * seventh offer in a message about six. This one has the opposite
+     * relationship to the list — it sits UNDER it and points away from all of
+     * them — which is why it belongs in both layouts. Both halves required; it
+     * has no fallback destination.
+     */
+    $showSeeMore = $block('see_more_button_text') && $block('see_more_button_url');
+
     // The banner is only clickable when its destination survived both checks.
     $heroLinked = $block('hero_url');
 
@@ -218,6 +230,30 @@
                             </td>
                         </tr>
                     @endforeach
+
+                    {{-- "See more": the one button that points AWAY from the
+                         offer, so it sits below everything about it. Drawn only
+                         when the operator filled both halves — it has no
+                         fallback destination, because a See more landing on the
+                         offer is the button above it with a different word on
+                         it. Outlined rather than filled so it reads as the
+                         secondary action beside the primary one. --}}
+                    @if ($showSeeMore)
+                        <tr>
+                            <td align="center" style="padding:20px 24px 0;">
+                                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto;">
+                                    <tr>
+                                        <td align="center" style="border-radius:8px; border:1px solid {{ $c['accent_color'] }};">
+                                            <a href="{{ $b['see_more_button_url'] }}" target="_blank" rel="nofollow sponsored noopener"
+                                               style="display:block; padding:12px 26px; font-size:{{ $buttonSize }}px; font-weight:700; color:{{ $c['accent_color'] }}; text-decoration:none; text-align:center;">
+                                                {{ $b['see_more_button_text'] }}
+                                            </a>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </td>
+                        </tr>
+                    @endif
 
                     {{-- Closing paragraph, under the list. --}}
                     @if ($block('secondary_text'))

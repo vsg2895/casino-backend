@@ -50,6 +50,11 @@
     $showTopButton = $block('top_button_text') && $block('top_button_url');
     $showCta = $block('cta_button_text') && $block('cta_button_url');
 
+    // Same rule, and for this one the rule is the whole feature: "See more"
+    // has no fallback link, so an empty destination hides it rather than
+    // sending the reader to the offer a second time.
+    $showSeeMore = $block('see_more_button_text') && $block('see_more_button_url');
+
     // The banner is only clickable when its destination survived both checks.
     $heroLinked = $block('hero_url');
 
@@ -207,6 +212,30 @@
                                             </td>
                                         </tr>
                                     @endif
+                                </table>
+                            </td>
+                        </tr>
+                    @endif
+
+                    {{-- "See more": the one button that points AWAY from the
+                         offer, so it sits below everything about it. Drawn only
+                         when the operator filled both halves — it has no
+                         fallback destination, because a See more landing on the
+                         offer is the button above it with a different word on
+                         it. Outlined rather than filled so it reads as the
+                         secondary action beside the primary one. --}}
+                    @if ($showSeeMore)
+                        <tr>
+                            <td align="center" style="padding:20px 24px 0;">
+                                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto;">
+                                    <tr>
+                                        <td align="center" style="border-radius:8px; border:1px solid {{ $c['accent_color'] }};">
+                                            <a href="{{ $b['see_more_button_url'] }}" target="_blank" rel="nofollow sponsored noopener"
+                                               style="display:block; padding:12px 26px; font-size:{{ $buttonSize }}px; font-weight:700; color:{{ $c['accent_color'] }}; text-decoration:none; text-align:center;">
+                                                {{ $b['see_more_button_text'] }}
+                                            </a>
+                                        </td>
+                                    </tr>
                                 </table>
                             </td>
                         </tr>

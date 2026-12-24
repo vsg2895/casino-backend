@@ -44,6 +44,21 @@ trait ValidatesMessageBlocks
             'cta_button_text' => ['nullable', 'string', 'max:80'],
             'cta_button_url'  => ['nullable', 'string', 'max:2048'],
 
+            /*
+             * The "See more" button. Same shape as the pair above — a short
+             * label and a plain-string destination — and deliberately NOT the
+             * `url` rule, for the reason stated there: these links carry
+             * tracking macros and `{{site_url}}` placeholders that `url`
+             * rejects.
+             *
+             * Neither half is `required_with` the other. Half a pair is how an
+             * operator leaves the editor mid-thought, and refusing the save
+             * would lose the rest of their edits; the renderer simply draws
+             * nothing until both are present.
+             */
+            'see_more_button_text' => ['nullable', 'string', 'max:80'],
+            'see_more_button_url'  => ['nullable', 'string', 'max:2048'],
+
             'highlight_text'      => ['nullable', 'string', 'max:120'],
             'offer_terms'         => ['nullable', 'array', 'max:' . BonusTemplate::MAX_OFFER_TERMS],
             'offer_terms.*.label' => ['required_with:offer_terms', 'string', 'max:40'],

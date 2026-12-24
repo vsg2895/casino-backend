@@ -118,6 +118,15 @@ class BonusTemplate extends Model
         'top_button_url',
         'cta_button_text',
         'cta_button_url',
+        /*
+         * The "See more" pair — the only button here that is NOT about the
+         * offer, and the only one drawn by BOTH layouts. It points wherever
+         * the operator sends it, and renders only when both halves are
+         * filled: a "See more" falling back to the offer's own URL would be a
+         * second button to the same page. See the migration.
+         */
+        'see_more_button_text',
+        'see_more_button_url',
         'highlight_text',
         'offer_terms',
         'secondary_text',
@@ -222,6 +231,8 @@ class BonusTemplate extends Model
         'offer_terms',
         'cta_button_text',
         'cta_button_url',
+        'see_more_button_text',
+        'see_more_button_url',
         'secondary_text',
         'disclaimer_text',
         'responsible_notice_text',
