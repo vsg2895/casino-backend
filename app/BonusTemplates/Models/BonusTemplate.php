@@ -127,6 +127,18 @@ class BonusTemplate extends Model
          */
         'see_more_button_text',
         'see_more_button_url',
+        /*
+         * Its colours. NOT in COLOR_FIELDS: those fall through to the branding
+         * site's promotion row, which has no "See more" button to fall through
+         * to. Null here is the design default, never an inherited value — the
+         * same arrangement `row_tile_color` has, and they are validated
+         * together for that reason.
+         *
+         * `see_more_button_color` null means NO FILL (the outlined button the
+         * feature shipped with), not "some default colour".
+         */
+        'see_more_button_color',
+        'see_more_button_text_color',
         'highlight_text',
         'offer_terms',
         'secondary_text',

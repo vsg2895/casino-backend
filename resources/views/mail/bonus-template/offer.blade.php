@@ -57,6 +57,20 @@
 
     // The banner is only clickable when its destination survived both checks.
     $heroLinked = $block('hero_url');
+    /*
+     * The "See more" button's colours.
+     *
+     * `$seeMoreInk` is the label AND the outline — one value, because a border
+     * in a different colour from the word inside it reads as a mistake. Unset
+     * it falls back to the accent colour, which is exactly what the button used
+     * before these two were editable, so an untouched campaign renders
+     * identically.
+     *
+     * `$seeMoreFill` is null when the operator has chosen no fill. That is NOT
+     * "a default colour": null leaves the button outlined, which is the form it
+     * shipped in. Setting it makes the same button solid.
+     */
+    $seeMoreInk = $seeMoreInk ?: $c['accent_color'];
 
     // Equal columns, whatever the operator entered. Six is the Form Request's
     // ceiling; the division is what keeps three terms from each taking a third
@@ -229,9 +243,9 @@
                             <td align="center" style="padding:20px 24px 0;">
                                 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto;">
                                     <tr>
-                                        <td align="center" style="border-radius:8px; border:1px solid {{ $c['accent_color'] }};">
+                                        <td align="center" style="border-radius:8px; border:1px solid {{ $seeMoreInk }};@if ($seeMoreFill) background-color:{{ $seeMoreFill }};@endif">
                                             <a href="{{ $b['see_more_button_url'] }}" target="_blank" rel="nofollow sponsored noopener"
-                                               style="display:block; padding:12px 26px; font-size:{{ $buttonSize }}px; font-weight:700; color:{{ $c['accent_color'] }}; text-decoration:none; text-align:center;">
+                                               style="display:block; padding:12px 26px; font-size:{{ $buttonSize }}px; font-weight:700; color:{{ $seeMoreInk }}; text-decoration:none; text-align:center;">
                                                 {{ $b['see_more_button_text'] }}
                                             </a>
                                         </td>

@@ -189,10 +189,17 @@ trait ValidatesMessageBlocks
     {
         $rules = [];
 
-        // `row_tile_color` rides along although it has no branding counterpart:
-        // it is still a colour the operator picks, and the one place the format
-        // is enforced should be the one place.
-        foreach ([...BonusTemplate::COLOR_FIELDS, 'intro_text_background_color', 'row_tile_color'] as $field) {
+        // `row_tile_color` and the two "See more" colours ride along although
+        // they have no branding counterpart: they are still colours the
+        // operator picks, and the one place the format is enforced should be
+        // the one place.
+        foreach ([
+            ...BonusTemplate::COLOR_FIELDS,
+            'intro_text_background_color',
+            'row_tile_color',
+            'see_more_button_color',
+            'see_more_button_text_color',
+        ] as $field) {
             // `#rgb`, `#rrggbb` or `#rrggbbaa` — the three forms the admin's
             // colour input can produce. Anything else is a paste from a design
             // tool and is rejected loudly rather than rendered as broken CSS.

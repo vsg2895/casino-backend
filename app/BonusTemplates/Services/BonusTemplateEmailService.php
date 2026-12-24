@@ -248,6 +248,10 @@ final class BonusTemplateEmailService
             // Empty means NO tile, which is not the same as a black one — see
             // the migration.
             rowTileColor: trim((string) $template->row_tile_color) ?: null,
+            // Null is meaningful for both: no fill, and "use the accent colour"
+            // for the label. See the Mailable's properties.
+            seeMoreButtonColor: trim((string) $template->see_more_button_color) ?: null,
+            seeMoreButtonTextColor: trim((string) $template->see_more_button_text_color) ?: null,
         );
     }
 

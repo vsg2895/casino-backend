@@ -102,6 +102,18 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
         public readonly array $rows = [],
         /** The tile behind each logo. Null genuinely means "no tile". */
         public readonly ?string $rowTileColor = null,
+        /**
+         * The "See more" button's fill. Null means NO FILL — the outlined
+         * button the feature shipped with — not a default colour.
+         */
+        public readonly ?string $seeMoreButtonColor = null,
+        /**
+         * Its label, and the outline around it: one value, because a border in
+         * a different colour from the word inside it reads as a mistake. Null
+         * falls back to the palette's accent colour, which is what the button
+         * used before these two existed.
+         */
+        public readonly ?string $seeMoreButtonTextColor = null,
     ) {}
 
     public function envelope(): Envelope
@@ -161,6 +173,9 @@ class BonusTemplateEmail extends Mailable implements SenderOverridable
                 // Drawn by the multi view only; the single one ignores them.
                 'rows'             => $this->rows,
                 'rowTileColor'     => $this->rowTileColor,
+                // Drawn by both views.
+                'seeMoreFill'      => $this->seeMoreButtonColor,
+                'seeMoreInk'       => $this->seeMoreButtonTextColor,
             ],
         );
     }
