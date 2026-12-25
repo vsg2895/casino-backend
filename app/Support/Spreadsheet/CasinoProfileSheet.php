@@ -35,6 +35,35 @@ final class CasinoProfileSheet
     public const string KEY_COLUMN = 'casino_slug';
 
     /**
+     * The countries column, which is NOT one of {@see fields()} and must not be.
+     *
+     * ── IT IS NOT A PROFILE FIELD ──────────────────────────────────────────
+     *
+     * Every entry in fields() is a column on `casino_details` and is written by
+     * one updateOrCreate. This one is the `casino_country` PIVOT — a different
+     * table, a different write, and a different cache consequence (a country
+     * attachment changes which public pages list the casino, which a profile
+     * edit does not). Folding it into fields() would mean the attribute array
+     * handed to the model carried a key the model has no column for.
+     *
+     * ── AND THE BLANK RULE CANNOT APPLY TO IT ──────────────────────────────
+     *
+     * This sheet's rule is "a blank cell means NULL", and the importer gets
+     * there by treating a MISSING COLUMN as a blank one — which is right for a
+     * profile field, where clearing a figure is the intended way to correct it.
+     *
+     * Applied to countries it would be a disaster: importing any older sheet,
+     * exported before this column existed, would silently DETACH every country
+     * from every casino in the file. So the importer distinguishes the two
+     * cases for this column alone — a column that is ABSENT leaves the
+     * attachments untouched, and only a column that is PRESENT and blank
+     * clears them. {@see \App\Services\CasinoProfileImportService}
+     */
+    public const string COUNTRIES_COLUMN = 'countries';
+
+    public const string COUNTRIES_HEADING = 'Countries (comma separated)';
+
+    /**
      * Identifier columns. Read-only context for the editor — the importer keys
      * on the slug and ignores the rest, so renaming a casino in the sheet does
      * nothing and cannot corrupt anything.
@@ -99,11 +128,20 @@ final class CasinoProfileSheet
         ];
     }
 
-    /** @return list<string> Header row, identifiers first. */
+    /**
+     * Header row: the identifiers, then COUNTRIES, then the profile fields.
+     *
+     * Countries sits third rather than at the end because it is the column an
+     * editor is most likely to have come for, and because it belongs with
+     * "which casino is this" rather than with "what does its cashier do".
+     *
+     * @return list<string>
+     */
     public static function headings(): array
     {
         return [
             ...array_values(self::identifiers()),
+            self::COUNTRIES_HEADING,
             ...array_map(static fn (array $spec): string => $spec[0], self::fields()),
         ];
     }
@@ -111,17 +149,46 @@ final class CasinoProfileSheet
     /**
      * One export row for a casino, using its stored profile when it has one.
      *
+     * `$countries` are the NAMES attached to the casino, already ordered. They
+     * are passed in rather than read off a relation here, so this class stays
+     * a pure column definition and the caller keeps control of the query —
+     * which matters, because the export streams and a lazy relation read here
+     * would be one query per row.
+     *
+     * @param  list<string>  $countries
      * @return list<string>
      */
-    public static function row(string $slug, string $name, ?CasinoDetail $detail): array
+    public static function row(string $slug, string $name, ?CasinoDetail $detail, array $countries = []): array
     {
-        $cells = [$slug, $name];
+        $cells = [$slug, $name, implode(', ', $countries)];
 
         foreach (self::fields() as $field => [, $kind]) {
             $cells[] = self::toCell($detail?->{$field}, $kind);
         }
 
         return $cells;
+    }
+
+    /**
+     * The country NAMES in a cell, trimmed and de-duplicated, in sheet order.
+     *
+     * Names and not codes or ids: this file is edited by a person, and "Malta"
+     * is checkable at a glance where "MT" and "134" are not. Resolution back to
+     * rows is the importer's job and is case-insensitive.
+     *
+     * @return list<string>
+     */
+    public static function parseCountries(string $raw): array
+    {
+        $names = array_map(
+            static fn (string $part): string => trim($part),
+            explode(',', $raw),
+        );
+
+        return array_values(array_unique(array_filter(
+            $names,
+            static fn (string $part): bool => $part !== '',
+        )));
     }
 
     /** A stored value as the string that belongs in a cell. */

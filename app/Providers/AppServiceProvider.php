@@ -259,6 +259,25 @@ class AppServiceProvider extends ServiceProvider
         ]);
 
         /*
+         * The subscribe form's country preselect.
+         *
+         * Keyed on the VISITOR, like every other public limit here, because
+         * the caller is the site's Next.js server and keying on that would put
+         * a whole domain in one bucket.
+         *
+         * Looser than `subscribe` because this is a read a page makes once on
+         * load and it is usually free — Cloudflare's own header answers most
+         * calls without buying anything, and a bought answer is cached per
+         * address for seven days. Tight enough that a script cannot turn one
+         * site key into a month of ipinfo credits: 10 a minute is far more
+         * than a person browsing generates and far less than a drain needs.
+         */
+        RateLimiter::for('visitor-country', static fn ($request): array => [
+            Limit::perMinute(10)->by('visitor-country-min:'.$visitorKey($request)),
+            Limit::perHour(60)->by('visitor-country-hour:'.$visitorKey($request)),
+        ]);
+
+        /*
          * Forum counters.
          *
          * Registered here rather than with an attribute on the model so the

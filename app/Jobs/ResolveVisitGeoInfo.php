@@ -96,11 +96,26 @@ class ResolveVisitGeoInfo implements ShouldQueue
             return;
         }
 
+        /*
+         * IpInfoUnavailable is deliberately NOT caught here.
+         *
+         * It means the provider never answered — quota, 5xx, timeout — and the
+         * row must stay UNSTAMPED, because `geo_resolved_at` is what stops a
+         * retry. Letting it out fails the job, which the queue then retries on
+         * this class's own backoff (60s, then 300s). Swallowing it here is
+         * what used to turn a one-minute provider blip into "this visit has no
+         * country", permanently and with nothing on screen to explain it.
+         *
+         * If all three attempts fail the job lands in failed_jobs with the
+         * status in its message, and the row is still unstamped — so a later
+         * re-resolve picks it up instead of finding it already written off.
+         */
         $geo = $service->lookup($row->ip);
 
         if ($geo === null) {
-            // Mark the attempt even on failure, or every later job retries the
-            // same dead address. The flags stay as they were.
+            // A REAL miss: the provider answered and cannot place this address.
+            // Stamping is right — it will not become placeable tomorrow, and
+            // every later job would otherwise re-buy the same dead address.
             $row->forceFill(['geo_resolved_at' => now()])->save();
 
             return;

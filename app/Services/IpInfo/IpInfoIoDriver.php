@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\IpInfo;
 
+use App\Support\Countries;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -42,26 +43,46 @@ final class IpInfoIoDriver implements IpInfoDriver
                 ->get("{$this->baseUrl}/{$ip}/json");
 
             if (! $response->successful()) {
-                // A quota wall is the expected steady state on a free plan, so
-                // it is logged at warning and never raised: tracking must not
-                // depend on a billing relationship being current.
+                /*
+                 * NOT a null, and that distinction is the whole point of
+                 * IpInfoUnavailable. A 429 (quota), a 403 (token revoked) or
+                 * a 5xx means we have NO ANSWER about this address — which is
+                 * a different fact from "the provider cannot place it", and
+                 * the two are treated very differently upstream: a real miss
+                 * is cached for a week and stamped as attempted, and doing
+                 * that to a quota wall loses the address's geography for
+                 * seven days and permanently stops it being retried.
+                 *
+                 * Still logged at warning rather than error: tracking must not
+                 * depend on a billing relationship being current, and the
+                 * caller is expected to carry on without geography.
+                 */
                 Log::warning('ipinfo lookup failed', ['ip' => $ip, 'status' => $response->status()]);
 
-                return null;
+                throw new IpInfoUnavailable($ip, $response->status());
             }
 
             /** @var array<string, mixed> $data */
             $data = $response->json();
 
+            // A REAL miss: the provider answered, and what it answered is
+            // "this is not a placeable address". Null is right here, and
+            // caching it for a week is right too.
             if (! is_array($data) || isset($data['bogon'])) {
                 return null;
             }
 
             return $this->map($data);
+        } catch (IpInfoUnavailable $e) {
+            // Raised above, deliberately — not an accident to be swallowed by
+            // the catch below.
+            throw $e;
         } catch (Throwable $e) {
+            // A timeout, a DNS failure, a TLS error: again NO ANSWER, not a
+            // miss. Same reasoning as the non-2xx branch.
             Log::warning('ipinfo lookup threw', ['ip' => $ip, 'error' => $e->getMessage()]);
 
-            return null;
+            throw new IpInfoUnavailable($ip, null, $e->getMessage());
         }
     }
 
@@ -95,7 +116,22 @@ final class IpInfoIoDriver implements IpInfoDriver
 
         return [
             'country_code' => isset($data['country']) && is_string($data['country']) ? strtoupper($data['country']) : null,
-            'country'      => isset($data['country_name']) && is_string($data['country_name']) ? $data['country_name'] : null,
+            /*
+             * The NAME, with a fallback to our own list.
+             *
+             * ipinfo sends `country_name` on some plans and only the two-letter
+             * `country` on others, and when it sends just the code this used to
+             * store a null NAME — so the admin printed "AM" where a reader
+             * wants "Armenia", for no reason other than which plan answered.
+             *
+             * App\Support\Countries already holds the 251 ISO codes with their
+             * English names (it is what the subscribe form validates against),
+             * so the name is derivable whenever the code is known. The
+             * provider's own name still wins when it sends one.
+             */
+            'country'      => isset($data['country_name']) && is_string($data['country_name'])
+                ? $data['country_name']
+                : Countries::name(isset($data['country']) && is_string($data['country']) ? $data['country'] : null),
             'region'       => isset($data['region']) && is_string($data['region']) ? $data['region'] : null,
             'city'         => isset($data['city']) && is_string($data['city']) ? $data['city'] : null,
             'latitude'     => $lat,

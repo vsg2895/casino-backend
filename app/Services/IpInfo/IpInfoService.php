@@ -43,14 +43,23 @@ final class IpInfoService
     }
 
     /**
-     * Geography for one address, or null.
+     * Geography for one address, or null when the provider cannot place it.
      *
      * CACHED ACROSS VISITS, not within one: the same address returns on later
      * visits and across different offers, and the answer is identical every
      * time. The key is the bare address, so a busy visitor is resolved once a
      * week no matter how many pages they open.
      *
+     * THROWS {@see IpInfoUnavailable} when the provider gave no answer at all
+     * — a quota wall, a 5xx, a timeout. That is NOT a miss and must not be
+     * cached as one: `Cache::remember()` never writes when its closure throws,
+     * so one refused lookup no longer blanks that address for seven days. The
+     * callers are the two geo jobs, which leave `geo_resolved_at` unstamped so
+     * the work is retried rather than written off.
+     *
      * @return array<string, mixed>|null
+     *
+     * @throws IpInfoUnavailable
      */
     public function lookup(string $ip): ?array
     {
@@ -69,6 +78,11 @@ final class IpInfoService
          * provider cannot place is retried on every single visit — the exact
          * addresses that fail are the ones that keep arriving, so the failures
          * compound into the bulk of the bill.
+         *
+         * A NON-ANSWER is not a miss and is not cached: the driver throws
+         * IpInfoUnavailable, and a closure that throws leaves the key unwritten.
+         * That is deliberate and was a real defect — a single quota-refused
+         * lookup used to make the address answer "no country" for a week.
          */
         $cached = Cache::remember(
             "ipinfo:{$ip}",

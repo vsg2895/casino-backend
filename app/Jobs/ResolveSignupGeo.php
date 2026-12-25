@@ -114,8 +114,25 @@ class ResolveSignupGeo implements ShouldQueue
             return;
         }
 
+        /*
+         * IpInfoUnavailable is deliberately NOT caught.
+         *
+         * applySignupGeo(null) STAMPS the attempt, and the stamp is what
+         * signupGeoAttempted() reads to make sure an address is never
+         * re-bought. That is correct for a real miss and wrong for a provider
+         * that simply did not answer: it would write off the subscriber's
+         * country over a quota wall or a five-second timeout, with no way back
+         * short of clearing the stamp by hand.
+         *
+         * Letting it out fails the job, and the queue retries it on this
+         * class's own backoff. The same `signups:resolve-geo` command that
+         * exists for an unconfigured provider then picks up anything that
+         * exhausted its retries.
+         */
         $geo = $service->lookup($ip);
 
+        // Null here is a REAL miss — the provider answered and cannot place
+        // this address — so stamping it as attempted is right.
         $row->applySignupGeo($geo === null ? null : [
             'country_code' => $geo['country_code'],
             'country'      => $geo['country'],

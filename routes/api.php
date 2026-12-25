@@ -86,6 +86,7 @@ use App\Http\Controllers\Api\Public\SearchController as PublicSearchController;
 use App\Http\Controllers\Api\Public\SpecialOfferController as PublicSpecialOfferController;
 use App\Http\Controllers\Api\Public\SpecialOfferVisitController;
 use App\Http\Controllers\Api\Public\UnsubscribeController as PublicUnsubscribeController;
+use App\Http\Controllers\Api\Public\VisitorCountryController;
 use App\Http\Controllers\Api\Public\VerifyController as PublicVerifyController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\UniOne\UniOneKeyController;
@@ -1086,6 +1087,15 @@ Route::prefix('v1')->group(function () {
         Route::post('newsletter', [PublicNewsletterController::class, 'store'])
             ->middleware('throttle:subscribe');
         Route::post('newsletter/unsubscribe', [PublicNewsletterController::class, 'unsubscribe']);
+
+        /*
+         * Where the visitor is, for preselecting the subscribe form's country
+         * picker. A GET and a read: it records nothing, and every outcome that
+         * is not a country is a 200 with null. See the controller for why it
+         * is throttled against the VISITOR rather than the calling site.
+         */
+        Route::get('visitor-country', VisitorCountryController::class)
+            ->middleware('throttle:visitor-country');
     });
 });
 

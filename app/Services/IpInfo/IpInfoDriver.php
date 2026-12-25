@@ -15,6 +15,18 @@ namespace App\Services\IpInfo;
 interface IpInfoDriver
 {
     /**
+     * Geography for one address.
+     *
+     * NULL means the provider ANSWERED and cannot place this address — a
+     * durable fact, which callers cache and stamp as attempted.
+     *
+     * IpInfoUnavailable means NO ANSWER arrived: a quota wall, a 5xx, a
+     * timeout. Implementations must raise rather than return null for those,
+     * or one refused lookup is recorded as "this address has no country" and
+     * is never retried. {@see IpInfoUnavailable}
+     *
+     * @throws IpInfoUnavailable
+     *
      * @return array{
      *     country_code: string|null, country: string|null, region: string|null, city: string|null,
      *     latitude: float|null, longitude: float|null, timezone: string|null,

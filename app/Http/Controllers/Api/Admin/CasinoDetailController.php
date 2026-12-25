@@ -62,7 +62,22 @@ class CasinoDetailController extends Controller
      */
     public function export(): StreamedResponse
     {
-        $casinos = Casino::with('detail')->orderBy('name')->get(['id', 'slug', 'name']);
+        /*
+         * The COUNTRIES ride along, ordered by name.
+         *
+         * Eager-loaded rather than read per row: this is the one relation on
+         * the sheet that is a pivot, and a lazy read inside the map would be
+         * one query per casino.
+         *
+         * Every ATTACHED country, inactive ones included — unlike the public
+         * surfaces, which filter to `active` because an inactive country's
+         * page 404s. This file is the admin's own record of what it attached,
+         * and a hidden row would come back on import as a DELETION the editor
+         * never asked for.
+         */
+        $casinos = Casino::with(['detail', 'countries' => static fn ($q) => $q->orderBy('name')])
+            ->orderBy('name')
+            ->get(['id', 'slug', 'name']);
 
         return CsvExport::download(
             'casino-operator-profiles.csv',
@@ -71,6 +86,7 @@ class CasinoDetailController extends Controller
                 $casino->slug,
                 $casino->name,
                 $casino->detail,
+                $casino->countries->pluck('name')->all(),
             )),
         );
     }
