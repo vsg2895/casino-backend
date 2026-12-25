@@ -9,6 +9,7 @@ use App\Models\SpecialOfferVisitIp;
 use App\Services\IpInfo\IpInfoService;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * Re-resolve offer-visit addresses that were WRITTEN OFF without a country.
@@ -93,7 +94,32 @@ class ResolveVisitGeo extends Command
             ->unique()
             ->values();
 
-        // Cleared FIRST and in one statement. The stamp is what makes the job
+        /*
+         * THE CACHE GOES FIRST, and forgetting it is not optional.
+         *
+         * A refused lookup was stored as a MISS under `ipinfo:{address}` for
+         * seven days. Clearing the stamp without clearing that would send the
+         * job back to a cache that still answers "no country", so it would
+         * stamp the row a second time and the run would report success having
+         * recovered nothing — the worst shape a repair can take.
+         *
+         * Only the addresses this run is about, and only this key: the cache
+         * is shared with the signup lookups, which are keyed the same way, so
+         * clearing those addresses helps them too and clearing anything wider
+         * would throw away answers that were paid for.
+         */
+        $addresses = SpecialOfferVisitIp::query()
+            ->whereIn('special_offer_visit_id', $visitIds)
+            ->whereNotNull('geo_resolved_at')
+            ->whereNull('country_code')
+            ->pluck('ip')
+            ->unique();
+
+        foreach ($addresses as $address) {
+            Cache::forget("ipinfo:{$address}");
+        }
+
+        // Cleared SECOND and in one statement. The stamp is what makes the job
         // skip the row, so a job dispatched before this lands would find
         // nothing to do and report success.
         $cleared = SpecialOfferVisitIp::query()
@@ -102,7 +128,7 @@ class ResolveVisitGeo extends Command
             ->whereNull('country_code')
             ->update(['geo_resolved_at' => null]);
 
-        $this->line("Cleared {$cleared} stamp(s) across {$visitIds->count()} visit(s).");
+        $this->line("Forgot {$addresses->count()} cached answer(s) and cleared {$cleared} stamp(s) across {$visitIds->count()} visit(s).");
 
         foreach ($visitIds as $visitId) {
             if ($this->option('sync')) {

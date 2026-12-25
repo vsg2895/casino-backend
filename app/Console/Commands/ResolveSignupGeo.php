@@ -11,6 +11,7 @@ use App\Models\Newsletter;
 use App\Services\IpInfo\IpInfoService;
 use App\Support\EagerCursor;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -56,7 +57,8 @@ class ResolveSignupGeo extends Command
         {--members : Only forum registrations}
         {--since= : Only rows created on or after this date (Y-m-d)}
         {--limit=0 : Stop after this many rows (0 = no cap)}
-        {--sync : Resolve inline instead of queueing, so the run reports results}';
+        {--sync : Resolve inline instead of queueing, so the run reports results}
+        {--retry-written-off : REPAIR mode — rows already marked attempted that got no country}';
 
     protected $description = 'Resolve the country for newsletter and forum signups that have an IP but no geography';
 
@@ -110,16 +112,28 @@ class ResolveSignupGeo extends Command
         $since = $this->option('since');
         $out = [];
 
+        /*
+         * REPAIR MODE widens the selection to rows already stamped as
+         * attempted that carry no country — the ones a refused lookup wrote
+         * off before IpInfoUnavailable existed.
+         *
+         * Opt-in, never the default, for two reasons. Every row is a billed
+         * lookup. And on a healthy system most of those rows are addresses the
+         * provider genuinely cannot place, so a blanket repair re-buys a pile
+         * of answers that will come back empty again.
+         */
+        $repair = (bool) $this->option('retry-written-off');
+
         if ($both || $this->option('subscribers')) {
             $out['subscribers'] = Newsletter::withTrashed()
-                ->awaitingSignupGeo()
+                ->when($repair, fn (Builder $q) => $q->writtenOffSignupGeo(), fn (Builder $q) => $q->awaitingSignupGeo())
                 ->when($since, fn (Builder $q) => $q->whereDate('created_at', '>=', $since))
                 ->orderByDesc('id');
         }
 
         if ($both || $this->option('members')) {
             $out['members'] = ForumUser::withTrashed()
-                ->awaitingSignupGeo()
+                ->when($repair, fn (Builder $q) => $q->writtenOffSignupGeo(), fn (Builder $q) => $q->awaitingSignupGeo())
                 ->when($since, fn (Builder $q) => $q->whereDate('created_at', '>=', $since))
                 ->orderByDesc('id');
         }
@@ -134,6 +148,7 @@ class ResolveSignupGeo extends Command
     private function walk(string $label, Builder $query, int $budget, IpInfoService $service): int
     {
         $sync = (bool) $this->option('sync');
+        $repair = (bool) $this->option('retry-written-off');
         $handled = 0;
         $placed = 0;
 
@@ -151,6 +166,22 @@ class ResolveSignupGeo extends Command
             }
 
             $handled++;
+
+            /*
+             * In REPAIR mode the stamp and the cached answer both have to go
+             * BEFORE anything else runs.
+             *
+             * The stamp is what makes the job and applySignupGeo() treat the
+             * row as finished. The cache is the subtler half: a refused lookup
+             * was stored as a MISS under `ipinfo:{address}` for seven days, so
+             * clearing only the stamp would send the work back to a cache that
+             * still answers "no country" — and the row would be stamped a
+             * second time while the run reported success.
+             */
+            if ($repair) {
+                Cache::forget('ipinfo:'.$row->signupGeoIp());
+                $row->clearSignupGeoStamp();
+            }
 
             if (! $sync) {
                 ResolveSignupGeoJob::for($row);

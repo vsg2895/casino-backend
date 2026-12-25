@@ -372,8 +372,35 @@ class ForumUser extends Authenticatable implements SignupGeoLocatable
      * @param  Builder<ForumUser>  $query
      * @return Builder<ForumUser>
      */
+    /** {@see \App\Models\Contracts\SignupGeoLocatable::clearSignupGeoStamp()} */
+    public function clearSignupGeoStamp(): void
+    {
+        $this->forceFill(['registration_geo_resolved_at' => null])->save();
+    }
+
     public function scopeAwaitingSignupGeo(Builder $query): Builder
     {
         return $query->whereNotNull('registration_ip')->whereNull('registration_geo_resolved_at');
+    }
+
+    /**
+     * Members that WERE attempted and got no country — the ones a refused
+     * lookup wrote off before {@see \App\Services\IpInfo\IpInfoUnavailable}
+     * existed.
+     *
+     * Deliberately separate from the scope above rather than folded into it.
+     * That one is the ordinary backlog and is safe to walk; this one is a
+     * REPAIR, every row of it is a billed lookup, and most of its rows on a
+     * healthy system are addresses the provider genuinely cannot place. It is
+     * only reached through an explicit flag.
+     *
+     * @param  Builder<ForumUser>  $query
+     * @return Builder<ForumUser>
+     */
+    public function scopeWrittenOffSignupGeo(Builder $query): Builder
+    {
+        return $query->whereNotNull('registration_ip')
+            ->whereNotNull('registration_geo_resolved_at')
+            ->whereNull('registration_country_code');
     }
 }

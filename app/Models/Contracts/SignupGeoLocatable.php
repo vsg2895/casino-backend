@@ -45,4 +45,16 @@ interface SignupGeoLocatable
      * @param  array{country_code: string|null, country: string|null, region: string|null, city: string|null}|null  $geo
      */
     public function applySignupGeo(?array $geo): void;
+
+    /**
+     * Undo the attempt stamp, so this row can be resolved again.
+     *
+     * The REPAIR path only. `signupGeoAttempted()` is a hard stop by design —
+     * every miss is a billed request — so the one way back is to state
+     * explicitly that this row should be re-asked, which is what
+     * `signups:resolve-geo --retry-written-off` does for rows a refused lookup
+     * wrote off. It clears only the stamp: any country already on the row is
+     * left alone, because such a row is not what the repair is for.
+     */
+    public function clearSignupGeoStamp(): void;
 }

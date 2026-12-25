@@ -266,9 +266,35 @@ class Newsletter extends Model implements SignupGeoLocatable
      * @param  Builder<Newsletter>  $query
      * @return Builder<Newsletter>
      */
+    /** {@see \App\Models\Contracts\SignupGeoLocatable::clearSignupGeoStamp()} */
+    public function clearSignupGeoStamp(): void
+    {
+        $this->forceFill(['geo_resolved_at' => null])->save();
+    }
+
     public function scopeAwaitingSignupGeo(Builder $query): Builder
     {
         return $query->whereNotNull('ip_address')->whereNull('geo_resolved_at');
+    }
+
+    /**
+     * Rows that WERE attempted and got no country — the ones a refused lookup
+     * wrote off before {@see \App\Services\IpInfo\IpInfoUnavailable} existed.
+     *
+     * Deliberately separate from the scope above rather than folded into it.
+     * That one is the ordinary backlog and is safe to walk; this one is a
+     * REPAIR, every row of it is a billed lookup, and most of its rows on a
+     * healthy system are addresses the provider genuinely cannot place. It is
+     * only reached through an explicit flag.
+     *
+     * @param  Builder<Newsletter>  $query
+     * @return Builder<Newsletter>
+     */
+    public function scopeWrittenOffSignupGeo(Builder $query): Builder
+    {
+        return $query->whereNotNull('ip_address')
+            ->whereNotNull('geo_resolved_at')
+            ->whereNull('country_code');
     }
 
     public function site(): BelongsTo
