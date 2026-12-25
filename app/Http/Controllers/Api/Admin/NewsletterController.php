@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Support\Countries;
 use App\Support\DeviceProfile;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\BulkNewsletterIdsRequest;
@@ -265,6 +266,11 @@ class NewsletterController extends Controller
                 $n->ip_address ?? '',
                 $n->ip_source ?? '',
                 $n->country ?? $n->country_code ?? '',
+                // What the subscriber SAID, in its own column beside what their
+                // address resolved to — the same separation the screen makes,
+                // and for the same reason: the pair is only useful when a
+                // reader can see the two disagree. Empty is the normal case.
+                Countries::name($n->declared_country_code) ?? '',
                 $n->city ?? '',
                 // The device SUMMARY, not the whole profile: a spreadsheet cell
                 // holding twenty keys of JSON is not something anybody reads.
@@ -275,7 +281,8 @@ class NewsletterController extends Controller
             'newsletter.csv',
             [
                 ...($withSite ? ['Website'] : []),
-                'Email address', 'Created at', 'Verified at', 'IP address', 'IP source', 'Country', 'City', 'Device',
+                'Email address', 'Created at', 'Verified at', 'IP address', 'IP source',
+                'Country', 'Declared country', 'City', 'Device',
             ],
             $rows,
         );

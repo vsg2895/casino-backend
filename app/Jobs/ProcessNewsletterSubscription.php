@@ -78,6 +78,20 @@ class ProcessNewsletterSubscription implements ShouldQueue
          * @var array<string, mixed>|null
          */
         public readonly ?array $signupDevice = null,
+        /**
+         * The country the subscriber CHOSE on the form, or null.
+         *
+         * Unlike every other "where from" value on this constructor this one
+         * is a CLAIM, not an observation: it was submitted, it needs no
+         * lookup, and it is written straight to its own column rather than
+         * through recordSignupOrigin(). Validated and upper-cased in the
+         * request against {@see \App\Support\Countries}, so a worker never
+         * has to decide whether it is a country.
+         *
+         * Last, and defaulted, so a job already on the queue when this
+         * deploys unserialises without it instead of failing.
+         */
+        public readonly ?string $declaredCountryCode = null,
     ) {
         $this->onQueue(self::ON_QUEUE);
     }
@@ -115,6 +129,25 @@ class ProcessNewsletterSubscription implements ShouldQueue
         // WHAT it came from, beside where. Unlike the origin above this needs
         // no follow-up lookup — the browser already told us everything.
         $newsletter->recordSignupDevice($this->signupDevice);
+
+        /*
+         * WHAT THEY SAID about where they are.
+         *
+         * Only written when this signup actually stated one. A re-subscribe
+         * that leaves the box empty must not erase an answer given last time:
+         * the field is optional, so "not selected" is the normal case, and
+         * treating it as "clear what you told us before" would lose the datum
+         * on the second visit of most subscribers who ever gave it.
+         *
+         * A new answer DOES replace an old one — the same reasoning that makes
+         * recordSignupOrigin() re-observe on every subscribe. Somebody who has
+         * moved should not stay filed under the old country.
+         */
+        if ($this->declaredCountryCode !== null
+            && $newsletter->declared_country_code !== $this->declaredCountryCode) {
+            $newsletter->declared_country_code = $this->declaredCountryCode;
+            $newsletter->save();
+        }
 
         $resubscribed = $newsletter->trashed();
         if ($resubscribed) {

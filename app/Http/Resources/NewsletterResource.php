@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources;
 
+use App\Support\Countries;
 use App\Support\DeviceProfile;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -39,6 +40,24 @@ class NewsletterResource extends JsonResource
             'ip_source'    => $this->ip_source,
             'country_code' => $this->country_code,
             'country'      => $this->country,
+
+            /*
+             * What the SUBSCRIBER said, beside what their address resolved to.
+             *
+             * Published as a separate pair rather than folded into the two
+             * above, because the interesting case is when they DISAGREE: an
+             * address in Frankfurt under a subscriber who chose Austria is a
+             * traveller or a VPN, and collapsing the two would hide exactly
+             * that. Null on most rows and that is normal — the field is
+             * optional on the form.
+             *
+             * The NAME is derived here rather than stored, so a country that
+             * gets renamed is renamed on every row at once. Null code gives a
+             * null name, never an empty string, so the client can tell "not
+             * stated" from "stated as nothing".
+             */
+            'declared_country_code' => $this->declared_country_code,
+            'declared_country'      => Countries::name($this->declared_country_code),
             'region'       => $this->region,
             'city'         => $this->city,
             /*

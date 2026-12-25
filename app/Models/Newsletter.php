@@ -18,6 +18,17 @@ class Newsletter extends Model implements SignupGeoLocatable
         'site_id',
         'email',
         'full_name',
+        /*
+         * The country the subscriber CHOSE, and the one column on this row
+         * about where they are that is mass-assignable — because it is the
+         * only one that was SUBMITTED. `country_code`, `country`, `region`,
+         * `city`, `geo_resolved_at` and `signup_device` are all deliberately
+         * absent below: those are observed, and a request must never be able
+         * to state them. Normalised by App\Support\Countries::normalise()
+         * before it ever reaches here, so what is stored is always a code this
+         * application recognises, upper-cased.
+         */
+        'declared_country_code',
         'verified',
         'unsubscribe_token',
         'promotion_unsubscribe_token',

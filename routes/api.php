@@ -341,6 +341,9 @@ Route::prefix('v1')->group(function () {
         // Dedicated record counter. MUST be declared before the resource route,
         // or `casinos/{casino}` would swallow "count" as an id.
         Route::get('casinos/count', [AdminCasinoController::class, 'count']);
+        // Same rule, same reason: a literal segment sharing the resource's
+        // prefix goes BEFORE it, or `casinos/{casino}` reads "export" as an id.
+        Route::get('casinos/export', [AdminCasinoController::class, 'export']);
         Route::apiResource('casinos', AdminCasinoController::class);
         // The casino's factual profile, on its own endpoints so the existing
         // casino CRUD is untouched. Declared right after the resource because it

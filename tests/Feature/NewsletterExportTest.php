@@ -89,14 +89,15 @@ class NewsletterExportTest extends TestCase
 
         $this->assertNotNull($row);
 
-        // Email, created, verified, then the four origin columns and the
+        // Email, created, verified, then the FIVE origin columns and the
         // device — and every one of those is empty too, which is the honest
-        // answer for a subscriber nothing was observed about. A dash or an
-        // "unknown" in any of them would be a word in a column a spreadsheet
-        // filters on.
+        // answer for a subscriber nothing was observed about and who stated
+        // nothing. A dash or an "unknown" in any of them would be a word in a
+        // column a spreadsheet filters on. `Declared country` is among them:
+        // the field is optional, so empty is its ordinary value, not a gap.
         $cells = str_getcsv($row);
-        $this->assertCount(8, $cells);
-        $this->assertSame(['', '', '', '', '', ''], array_slice($cells, 2));
+        $this->assertCount(9, $cells);
+        $this->assertSame(['', '', '', '', '', '', ''], array_slice($cells, 2));
     }
 
     /**
@@ -138,7 +139,49 @@ class NewsletterExportTest extends TestCase
         $this->assertSame('site_reported', $cells[4]);
         // The NAME, not the code, once the lookup has supplied one.
         $this->assertSame('Germany', $cells[5]);
-        $this->assertSame('Berlin', $cells[6]);
+        // `Declared country` sits BETWEEN Country and City. Empty here because
+        // this subscriber was geolocated and stated nothing — which is exactly
+        // the pair the two columns exist to tell apart.
+        $this->assertSame('', $cells[6]);
+        $this->assertSame('Berlin', $cells[7]);
+    }
+
+    /**
+     * The country a subscriber CHOSE is its own column, beside the observed one.
+     *
+     * Pinned because the two are one `??` away from being collapsed into a
+     * single cell, and the row worth reading is the one where they disagree:
+     * an address in Germany under a subscriber who said Austria is a traveller
+     * or a VPN, and one column cannot say so.
+     */
+    public function test_the_export_separates_the_declared_country_from_the_observed_one(): void
+    {
+        $site = Site::factory()->create();
+
+        $subscriber = Newsletter::create([
+            'site_id'               => $site->id,
+            'email'                 => 'traveller@example.com',
+            'declared_country_code' => 'AT',
+        ]);
+        $subscriber->recordSignupOrigin('203.0.113.9', 'site_reported', 'DE');
+        $subscriber->applySignupGeo([
+            'country_code' => 'DE',
+            'country'      => 'Germany',
+            'region'       => null,
+            'city'         => null,
+        ]);
+
+        $csv = $this->csv($site->id);
+
+        $this->assertStringContainsString('Declared country', $this->lines($csv)[0] ?? '');
+
+        $row = collect($this->lines($csv))->first(fn ($l) => str_contains($l, 'traveller@example.com'));
+        $this->assertNotNull($row);
+
+        $cells = str_getcsv($row);
+
+        $this->assertSame('Germany', $cells[5], 'the observed country keeps its column');
+        $this->assertSame('Austria', $cells[6], 'the declared one is exported as a NAME, not a code');
     }
 
     public function test_the_site_filter_still_applies(): void

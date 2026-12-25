@@ -12,8 +12,11 @@ use App\Http\Resources\{CasinoCollection, CasinoResource};
 use App\Models\Casino;
 use App\Services\Search\SearchIndexer;
 use App\Services\SlugRedirectService;
+use App\Support\CsvExport;
+use App\Support\EagerCursor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class CasinoController extends Controller
 {
@@ -72,6 +75,71 @@ class CasinoController extends Controller
     public function count(Request $request): JsonResponse
     {
         return response()->json(['total' => $this->filtered($request)->count()]);
+    }
+
+    /**
+     * Every casino and the countries it is attached to, as a CSV.
+     *
+     * ── ONE ROW PER CASINO, NOT ONE PER PAIR ───────────────────────────────
+     *
+     * The question this file answers is "which countries does each casino
+     * cover", and that is read down a list of casinos. A row per
+     * (casino, country) pair answers the mirror question and turns 80 casinos
+     * into thousands of rows, which is a worse default for the common case.
+     * The count column is there so the file still sorts and filters by
+     * coverage without being reshaped.
+     *
+     * ── IT FOLLOWS THE SCREEN'S FILTER ─────────────────────────────────────
+     *
+     * Through the same `filtered()` the listing and the count use, so
+     * exporting while "Missing custom content for site X" is selected gives
+     * exactly the casinos on screen. An export that silently ignored the
+     * filter would be a different set of rows under the same button.
+     *
+     * ── WORLDWIDE IS A COUNTRY ROW, AND IT IS EXCLUSIVE ────────────────────
+     *
+     * {@see \App\Models\Country::collapseWorldwide()} drops every other
+     * selection when Worldwide is chosen, so such a casino exports as the
+     * single word "Worldwide" rather than as 251 names. Nothing special is
+     * done here — that is simply what is attached.
+     *
+     * ── EVERY ATTACHED COUNTRY, INCLUDING INACTIVE ONES ────────────────────
+     *
+     * Unlike the public surfaces, which filter to `active` because an inactive
+     * country's page 404s. This is the admin's own record of what it attached,
+     * and hiding a row here would make the file disagree with the edit screen
+     * that produced it.
+     *
+     * Casinos with NO countries are exported with an empty cell rather than
+     * skipped, so the file doubles as the work list — the same decision the
+     * operator-profile export makes about casinos with no profile.
+     *
+     * Streamed through EagerCursor, because a plain `cursor()` silently drops
+     * `with()` and would run one countries query per casino.
+     */
+    public function export(Request $request): StreamedResponse
+    {
+        $query = $this->filtered($request)
+            ->with(['countries' => static fn ($q) => $q->orderBy('name')])
+            ->orderBy('name');
+
+        $rows = EagerCursor::of($query)->map(static function (Casino $casino): array {
+            $names = $casino->countries->pluck('name')->all();
+
+            return [
+                $casino->name,
+                // The count first, so a spreadsheet can sort on it without
+                // parsing the list beside it.
+                (string) count($names),
+                implode(', ', $names),
+            ];
+        });
+
+        return CsvExport::download(
+            'casino-countries.csv',
+            ['Casino', 'Countries', 'Country list'],
+            $rows,
+        );
     }
 
     public function store(StoreCasinoRequest $request): CasinoResource

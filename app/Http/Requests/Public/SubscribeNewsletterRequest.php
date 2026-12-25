@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Public;
 
+use App\Support\Countries;
 use App\Support\Validation\ValidationMessage;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
@@ -14,6 +15,25 @@ class SubscribeNewsletterRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    /**
+     * Normalise the country BEFORE the rules see it.
+     *
+     * A `<select>` posts the empty string when untouched, which `nullable`
+     * only treats as absent once it IS null — and a hand-rolled client may
+     * send `de`. Both are the same intent as `DE` and an empty box, so they
+     * are turned into that here rather than refused. Countries::normalise()
+     * returns null for anything it does not recognise, which then falls to
+     * the `Rule::in` below as a null and passes as "not stated": an
+     * unrecognised code is the same outcome as no answer, and never a 422
+     * over a field the visitor was told was optional.
+     */
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('country_code')) {
+            $this->merge(['country_code' => Countries::normalise($this->input('country_code'))]);
+        }
     }
 
     /** @return array<string, mixed> */
@@ -38,6 +58,25 @@ class SubscribeNewsletterRequest extends FormRequest
             ],
             // Optional display name captured by some subscribe forms (e.g. modal).
             'full_name' => ['nullable', 'string', 'max:255'],
+
+            /*
+             * The country the visitor CHOSE on the form. Optional by product
+             * decision: the signup goes through with nothing selected, and
+             * `nullable` is what makes an empty `<select>` — which posts an
+             * empty string — pass rather than 422.
+             *
+             * `Rule::in` against the closed list, not `size:2` plus hope. A
+             * free-text country column is worth nothing to segment on, and a
+             * two-letter rule alone would accept `QQ`, `ZZ` and the pseudo
+             * codes ICU carries. App\Support\Countries is the one definition
+             * of what we accept, shared with the name lookup, so a code the
+             * admin can render is exactly a code this will admit.
+             *
+             * Upper-cased in prepareForValidation() rather than here, because
+             * a rule cannot change the value it checks: a browser that posts
+             * `de` must be stored as `DE`, not rejected.
+             */
+            'country_code' => ['nullable', 'string', Rule::in(Countries::codes())],
 
             /*
              * WHAT the visitor's browser is, collected by the page and posted

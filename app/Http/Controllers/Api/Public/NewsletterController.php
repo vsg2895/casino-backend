@@ -123,6 +123,13 @@ class NewsletterController extends Controller
             $origin['source'],
             $origin['country_hint'],
             $device,
+            /*
+             * What the visitor SAID, beside what their address resolved to.
+             * Already normalised to an upper-case code we recognise, or null,
+             * by the Form Request — so nothing downstream has to decide again
+             * whether "de" and "DE" are the same country.
+             */
+            $request->validated('country_code'),
         );
 
         // `email_sent` so the form can tell the visitor the truth. Without it the

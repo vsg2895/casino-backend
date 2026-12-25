@@ -97,23 +97,45 @@ class SpecialOfferVisitController extends Controller
         $vpn   = (clone $base())->where('vpn_suspected', true)->count();
 
         /*
-         * DISTINCT ADDRESSES PER WINDOW.
+         * DISTINCT VISITORS PER WINDOW — one address per visit, the PRIMARY.
          *
-         * Counted over the IP rows, not the visit rows, because one visit can
-         * carry several addresses (the server-side one plus whatever the
-         * browser probes reported) and the same address recurs across visits.
-         * `COUNT(DISTINCT ip)` is the only figure that answers "how many
-         * different people", which is what the tile claims.
+         * Counted on the visit rows, NOT on `special_offer_visit_ips`. That
+         * table holds every address a single visit exposed — the transport
+         * peer, whatever the proxy headers claimed, and both browser probes —
+         * so counting distinct addresses there made one person look like three
+         * or four, and the tile could report MORE "unique" than there were
+         * visits. Reading "3 visits, 5 unique" as anything but a bug is
+         * impossible, and it was not: it was four names for one visitor.
          *
-         * Each window is its own query on purpose: a visit from 40 days ago
-         * whose address reappeared today belongs in BOTH the 30-day count and
+         * `primary_ip` is the one address the resolver settled on for a visit,
+         * which is the identity the rest of this screen is built on — the
+         * Opens and Clicks columns group by it, and the dedup window that
+         * folds a reload back into an existing row keys on it. Counting it
+         * here makes the tile agree with the table underneath it, and makes
+         * the number mean what the word says: how many different addresses
+         * opened these pages. It can no longer exceed the visit count.
+         *
+         * A reload or a return from the SAME address is therefore one, which
+         * is the whole point: the big figure counts page opens, this one
+         * counts people.
+         *
+         * NULLs are ignored by COUNT(DISTINCT), which is correct and not an
+         * oversight: a visit whose address could not be resolved has no
+         * identity to count, and lumping all the unknown ones together as one
+         * visitor would invent a person. It is the same rule the resource
+         * applies when it refuses to group a row with no `primary_ip`.
+         *
+         * `so_visits_dedup_idx` already leads on `primary_ip`, so this needs
+         * no new index.
+         *
+         * Each window is its own query on purpose: an address first seen 40
+         * days ago and seen again today belongs in BOTH the 30-day count and
          * today's, so the four numbers do not sum to the total and must not be
          * derived from one another.
          */
-        $uniqueIn = static fn (callable $narrow): int => SpecialOfferVisitIp::whereIn(
-            'special_offer_visit_id',
-            $narrow()->select('special_offer_visits.id')
-        )->distinct()->count('ip');
+        $uniqueIn = static fn (callable $narrow): int => (int) $narrow()
+            ->distinct()
+            ->count('special_offer_visits.primary_ip');
 
         $uniqueToday = $uniqueIn(fn (): Builder => (clone $base())->whereDate('special_offer_visits.created_at', today()));
         $unique7d    = $uniqueIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
