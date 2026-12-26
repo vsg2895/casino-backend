@@ -495,7 +495,7 @@ class BonusTemplate extends Model
          * resuming because the offer was tidied up behind it. The editor warns
          * instead.
          */
-        if ($this->recipient_scope === self::SCOPE_SELECTED && $this->recipientSites()->count() === 0) {
+        if ($this->recipient_scope === self::SCOPE_SELECTED && $this->recipientSites()->doesntExist()) {
             $blockers[] = 'Its scope is “selected sites” but no sites are selected, so it would reach nobody.';
         }
 

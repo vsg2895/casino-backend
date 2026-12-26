@@ -146,7 +146,14 @@ class ForumController extends Controller
             ->where('site_id', $current->id)
             ->where('slug', $slug)
             ->visible()
-            ->with(['category:id,name,slug', 'author:id,name'])
+            /*
+              * `site:id,name` is here for ForumTeamName, which signs anything
+              * the editorial team wrote. It reads the name off the SITE, and
+              * the resource hands it `$this->resource->site` — PHP evaluates
+              * that argument before the call, so without this line Eloquent
+              * answers it with a query. Two columns is all the helper reads.
+              */
+            ->with(['category:id,name,slug', 'author:id,name', 'site:id,name'])
             ->first();
 
         abort_if($article === null, Response::HTTP_NOT_FOUND);
@@ -166,7 +173,10 @@ class ForumController extends Controller
             // One extra row, which is how "is there a next page" is answered
             // without a COUNT over the thread.
             ->limit(self::POSTS_PER_PAGE + 1)
-            ->with(['author:id,display_name,slug,avatar_path,approved_posts_count'])
+            // `site:id,name` for the same reason as the article above: a staff
+            // reply is signed from the site's name, and reaching for it per
+            // post is one `sites` read per staff reply on the page.
+            ->with(['author:id,display_name,slug,avatar_path,approved_posts_count', 'site:id,name'])
             ->get();
 
         $hasMore = $posts->count() > self::POSTS_PER_PAGE;
@@ -210,7 +220,9 @@ class ForumController extends Controller
             ->approved()
             ->orderBy('parent_id')
             ->orderBy('id')
-            ->with(['author:id,display_name,slug,avatar_path,approved_posts_count'])
+            // Same `site:id,name` as the posts above — comments go through
+            // the identical resource, so a staff comment costs the same read.
+            ->with(['author:id,display_name,slug,avatar_path,approved_posts_count', 'site:id,name'])
             ->get()
             ->groupBy('parent_id');
 

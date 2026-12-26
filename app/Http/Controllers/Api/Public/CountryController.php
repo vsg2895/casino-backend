@@ -190,6 +190,15 @@ class CountryController extends Controller
                 $paginator->getCollection()->load([
                     'categories',
                     'featuredSpecialOffer' => fn ($query) => $query->where('active', true),
+                    // The bonus type, for the same reason Public\CasinoController
+                    // eager-loads it: SpecialOfferResource renders
+                    // `bonus_category_slug` and `bonus_category_name`
+                    // UNCONDITIONALLY — they are not behind `whenLoaded`,
+                    // because the front end decides from them which call to
+                    // action a card carries. Without this line the resource
+                    // reaches for the relation per casino and MySQL answers one
+                    // `bonus_categories` row at a time.
+                    'featuredSpecialOffer.bonusCategory',
                     // The listing card shows where each casino accepts players.
                     ...Casino::publicCountriesEagerLoad(),
                 ]);

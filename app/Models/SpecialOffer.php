@@ -328,11 +328,21 @@ class SpecialOffer extends Model
      * longer exists sends a player to an operator expecting terms they will not
      * get. `whereNull` is load-bearing — an offer with no expiry never expires,
      * and MySQL drops NULLs from a plain `>=` comparison.
+     *
+     * The comparison is a PLAIN `>=` rather than `whereDate()`, and that is not
+     * a style choice. `expires_at` is a DATE column, so `DATE(expires_at)` is
+     * the value itself and both forms select exactly the same offers — but
+     * wrapping a column in a function makes the predicate non-sargable, and
+     * `special_offers_claimable_index (active, expires_at)` exists for this
+     * scope and nothing else. The scope is reached from visibleInBonusArea()
+     * and from every public offer surface, inside correlated subqueries on the
+     * Bonus area, so an index MySQL could not use was paid for several times in
+     * one request.
      */
     public function scopeClaimable(Builder $query): Builder
     {
         return $query->where(static function (Builder $q): void {
-            $q->whereNull('expires_at')->orWhereDate('expires_at', '>=', now()->toDateString());
+            $q->whereNull('expires_at')->orWhere('expires_at', '>=', now()->toDateString());
         });
     }
 

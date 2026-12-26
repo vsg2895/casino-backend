@@ -80,7 +80,11 @@ class ForumPostController extends Controller
                     : null,
                 'post'    => $pending
                     ? null
-                    : (new ForumPostResource($post->load('author:id,display_name,slug,avatar_path,approved_posts_count')))->resolve(),
+                    : (new ForumPostResource($post->load([
+                        'author:id,display_name,slug,avatar_path,approved_posts_count',
+                        // For ForumTeamName, as on the read paths.
+                        'site:id,name',
+                    ])))->resolve(),
             ],
         ], Response::HTTP_CREATED);
     }

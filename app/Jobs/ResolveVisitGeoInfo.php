@@ -121,6 +121,21 @@ class ResolveVisitGeoInfo implements ShouldQueue
             return;
         }
 
+        /*
+         * The privacy flags are merged into the SAME write as everything else,
+         * and only when the provider actually said something. A free ipinfo
+         * plan omits the `privacy` object entirely, and writing `false` there
+         * would have the admin assert "not a VPN" on the strength of data it
+         * never received — so they stay filtered. They used to be filtered in a
+         * separate loop that issued one more UPDATE per flag, which is up to
+         * four writes of one row where the row is written once.
+         */
+        $privacyFlags = array_filter([
+            'is_proxy'   => $geo['is_proxy'],
+            'is_vpn'     => $geo['is_vpn'],
+            'is_hosting' => $geo['is_hosting'],
+        ], static fn ($v): bool => $v !== null);
+
         $row->forceFill(array_filter([
             'country_code' => $geo['country_code'],
             'country'      => $geo['country'],
@@ -132,21 +147,9 @@ class ResolveVisitGeoInfo implements ShouldQueue
             'isp'          => $geo['isp'],
             'org'          => $geo['org'],
             'asn'          => $geo['asn'],
-        ], static fn ($v): bool => $v !== null) + [
+        ], static fn ($v): bool => $v !== null) + $privacyFlags + [
             'geo_raw'         => $geo['raw'],
             'geo_resolved_at' => now(),
         ])->save();
-
-        /*
-         * The privacy flags are written SEPARATELY and only when the provider
-         * actually said something. A free ipinfo plan omits the `privacy`
-         * object entirely, and writing `false` there would have the admin
-         * assert "not a VPN" on the strength of data it never received.
-         */
-        foreach (['is_proxy', 'is_vpn', 'is_hosting'] as $flag) {
-            if ($geo[$flag] !== null) {
-                $row->forceFill([$flag => $geo[$flag]])->save();
-            }
-        }
     }
 }

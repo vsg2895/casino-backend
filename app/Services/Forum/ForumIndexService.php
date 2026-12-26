@@ -95,13 +95,14 @@ class ForumIndexService
             return;
         }
 
+        // ONE read for both columns. These used to be two `pluck()`s over the
+        // identical id list, differing only in which column they projected —
+        // the same rows found twice so that each call could throw one of them
+        // away. The class docblock advertises three queries; that made four.
         $articles = DB::table('forum_articles')
             ->whereIn('id', $articleIds)
-            ->pluck('title', 'id');
-
-        $slugs = DB::table('forum_articles')
-            ->whereIn('id', $articleIds)
-            ->pluck('slug', 'id');
+            ->get(['id', 'title', 'slug'])
+            ->keyBy('id');
 
         $authorIds = $categories->pluck('last_post_user_id')->filter()->unique()->values();
 
@@ -112,8 +113,9 @@ class ForumIndexService
         foreach ($categories as $category) {
             // Set as plain attributes, which ForumCategoryResource reads. A
             // relation would reintroduce the per-row query this avoids.
-            $category->last_post_article_title = $articles[$category->last_post_article_id] ?? null;
-            $category->last_post_article_slug = $slugs[$category->last_post_article_id] ?? null;
+            $article = $articles->get($category->last_post_article_id);
+            $category->last_post_article_title = $article->title ?? null;
+            $category->last_post_article_slug = $article->slug ?? null;
             // `last_post_user_id` is a MEMBER id and is null when the newest
             // post is an editorial reply, so the lookup misses by design. The
             // team name is the honest answer there rather than a blank byline.

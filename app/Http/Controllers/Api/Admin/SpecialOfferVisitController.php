@@ -11,6 +11,7 @@ use App\Models\SpecialOfferVisit;
 use App\Support\SchemaGuard;
 use App\Models\SpecialOfferVisitIp;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -90,7 +91,7 @@ class SpecialOfferVisitController extends Controller
     {
         $base = fn (): Builder => $this->filtered($request);
 
-        $today = (clone $base())->whereDate('special_offer_visits.created_at', today())->count();
+        $today = self::onToday(clone $base())->count();
         $week  = (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7))->count();
         $month = (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30))->count();
         $total = $base()->count();
@@ -137,7 +138,7 @@ class SpecialOfferVisitController extends Controller
             ->distinct()
             ->count('special_offer_visits.primary_ip');
 
-        $uniqueToday = $uniqueIn(fn (): Builder => (clone $base())->whereDate('special_offer_visits.created_at', today()));
+        $uniqueToday = $uniqueIn(fn (): Builder => self::onToday(clone $base()));
         $unique7d    = $uniqueIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
         $unique30d   = $uniqueIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30)));
         $uniqueIps   = $uniqueIn(fn (): Builder => clone $base());
@@ -161,7 +162,7 @@ class SpecialOfferVisitController extends Controller
 
         $clicksIn = static fn (callable $narrow): int => $hasClicks ? (int) $narrow()->sum('claim_clicks') : 0;
 
-        $clicksToday = $clicksIn(fn (): Builder => (clone $base())->whereDate('special_offer_visits.created_at', today()));
+        $clicksToday = $clicksIn(fn (): Builder => self::onToday(clone $base()));
         $clicks7d    = $clicksIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
         $clicks30d   = $clicksIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30)));
         $clicksTotal = $clicksIn(fn (): Builder => clone $base());
@@ -237,6 +238,25 @@ class SpecialOfferVisitController extends Controller
     }
 
     /**
+     * Narrow a visits query to today, as a half-open instant range.
+     *
+     * `whereDate('created_at', today())` asks MySQL for `DATE(created_at)`,
+     * which is a function on the column and therefore cannot be served by
+     * `so_visits_created_at_idx`. The bounds below select exactly the same
+     * rows — the application runs in UTC and the column stores UTC — and leave
+     * the index usable. Three statistics on this screen narrow to today, so
+     * the rewrite lives in one place rather than three.
+     *
+     * @param  Builder<SpecialOfferVisit>  $query
+     * @return Builder<SpecialOfferVisit>
+     */
+    private static function onToday(Builder $query): Builder
+    {
+        return $query->where('special_offer_visits.created_at', '>=', today())
+            ->where('special_offer_visits.created_at', '<', today()->addDay());
+    }
+
+    /**
      * ONE builder for the listing, the count and the stats.
      *
      * @return Builder<SpecialOfferVisit>
@@ -245,12 +265,57 @@ class SpecialOfferVisitController extends Controller
     {
         $query = SpecialOfferVisit::query();
 
+        /*
+         * The date filter is expressed as INSTANTS, not as `whereDate()`.
+         *
+         * `DATE(created_at)` is a function on the column, so MySQL cannot use
+         * `so_visits_created_at_idx` for it — and the migration that added that
+         * index calls this "the fastest-growing table in the schema". Every
+         * filtered page of this screen was therefore a full scan.
+         *
+         * Only a REAL bare calendar date is rewritten, and then the rewrite is
+         * exact: `DATE(c) >= 'Y-m-d'` is `c >= 'Y-m-d 00:00:00'`, and
+         * `DATE(c) <= 'Y-m-d'` is `c < 'Y-m-d'+1 day`. The upper bound is
+         * half-open rather than `23:59:59` on purpose — a literal last second
+         * would quietly start excluding rows the day anybody gives this column
+         * fractional seconds, and nobody would look here for it.
+         *
+         * Anything else keeps the old comparison, because neither parameter is
+         * validated and `whereDate()` coerces a stranger value in a way a
+         * hand-built bound would not reproduce — a filter that used to match
+         * everything must not start matching nothing.
+         *
+         * Two details in the guard are load-bearing:
+         *
+         *  - the `D` modifier. Without it PCRE's `$` also matches BEFORE a
+         *    trailing newline, so `?date_from=2026-12-26%0A` would pass the
+         *    guard and then be concatenated into `'2026-12-26\n 00:00:00'` —
+         *    a bound MySQL and SQLite each misread in their own way, which is
+         *    the one thing this branch exists to avoid;
+         *  - `checkdate()`. The pattern alone accepts `2026-13-45`, and that
+         *    string must not reach `Carbon::parse()`, which would throw where
+         *    the old filter simply matched nothing.
+         */
+        $isCalendarDate = static function (mixed $value): bool {
+            if (! is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value) !== 1) {
+                return false;
+            }
+
+            [$year, $month, $day] = array_map(intval(...), explode('-', $value));
+
+            return checkdate($month, $day, $year);
+        };
+
         if ($from = $request->query('date_from')) {
-            $query->whereDate('special_offer_visits.created_at', '>=', $from);
+            $isCalendarDate($from)
+                ? $query->where('special_offer_visits.created_at', '>=', $from . ' 00:00:00')
+                : $query->whereDate('special_offer_visits.created_at', '>=', $from);
         }
 
         if ($to = $request->query('date_to')) {
-            $query->whereDate('special_offer_visits.created_at', '<=', $to);
+            $isCalendarDate($to)
+                ? $query->where('special_offer_visits.created_at', '<', Carbon::parse($to)->addDay())
+                : $query->whereDate('special_offer_visits.created_at', '<=', $to);
         }
 
         if ($offerId = $request->integer('special_offer_id')) {

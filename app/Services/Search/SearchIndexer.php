@@ -438,9 +438,12 @@ class SearchIndexer
             ->where('special_offers.active', true)
             ->whereNull('special_offers.deleted_at')
             // `claimable()`, inlined: no end date, or one that has not passed.
+            // Plain `>=`, matching the scope it copies: `expires_at` is a DATE
+            // column, so `DATE()` around it changes nothing except that the
+            // index can no longer be used.
             ->where(static function ($q) use ($today): void {
                 $q->whereNull('special_offers.expires_at')
-                    ->orWhereDate('special_offers.expires_at', '>=', $today);
+                    ->orWhere('special_offers.expires_at', '>=', $today);
             })
             ->where('casinos.active', true)
             ->whereNull('casinos.deleted_at')

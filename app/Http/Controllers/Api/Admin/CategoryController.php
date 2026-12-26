@@ -86,13 +86,7 @@ class CategoryController extends Controller
          * site showing only the categories that did not move still has a stale
          * row cached.
          */
-        $this->dispatchInvalidation(
-            Category::query()
-                ->whereIn('id', $ids)
-                ->get()
-                ->flatMap(fn (Category $category): array => $this->siteIdsFor($category))
-                ->all(),
-        );
+        $this->dispatchInvalidation($this->siteIdsForCategories($ids));
 
         return response()->json([
             'reordered' => count($ids),
@@ -113,6 +107,38 @@ class CategoryController extends Controller
         $this->dispatchInvalidation($siteIds);
 
         return response()->json(null, 204);
+    }
+
+    /**
+     * Sites that publish at least one casino in ANY of these categories.
+     *
+     * The same answer the per-category helper below gives, for a whole list, in
+     * one query — a reorder touches every category on the screen, and asking
+     * per category meant one three-table join each.
+     *
+     * `whereNull('casinos.deleted_at')` is not optional: the relation this
+     * replaces runs through the Casino model and so carries its SoftDeletes
+     * scope, while a raw builder applies no global scope at all. Without it a
+     * deleted casino would put its sites back into the flush list.
+     *
+     * @param  list<int>  $categoryIds
+     * @return list<int>
+     */
+    private function siteIdsForCategories(array $categoryIds): array
+    {
+        if ($categoryIds === []) {
+            return [];
+        }
+
+        return DB::table('casino_category')
+            ->join('casinos', 'casinos.id', '=', 'casino_category.casino_id')
+            ->join('casino_site as pivot', 'pivot.casino_id', '=', 'casinos.id')
+            ->whereIn('casino_category.category_id', $categoryIds)
+            ->whereNull('casinos.deleted_at')
+            ->distinct()
+            ->pluck('pivot.site_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->all();
     }
 
     /**
