@@ -108,9 +108,24 @@ back to `https://{domain}`. It builds the links baked into delivered email, so i
    first and would turn that 404 into a 422 (see `ForumTaxonomyController`,
    `ForumAuthController`). Read-only GET filter validation may stay inline.
 6. **No `__()` or lang files for content.** English only.
-7. **Every job declares `public const string ON_QUEUE`** — `high` when a human is
-   waiting (imports, welcome/verify mail), `low` for bulk fan-out (campaigns, SMS,
-   warmup) — **and a timeout below the queue's `retry_after`.**
+7. **Every job declares `public const string ON_QUEUE`** — one of THREE queues —
+   **and a timeout below the queue's `retry_after`** (1200s on redis; the longest
+   job is 900s).
+
+   | Queue | For | Ceiling |
+   |---|---|---|
+   | `high` | a human is waiting: welcome/verify mail, forum account mail, imports | 900s (imports) |
+   | `timed` | a per-recipient send whose DELAY IS A PROMISE: after-verification and after-registration promotions, bonus templates | 60s |
+   | `low` | bulk fan-out and batches: campaigns, receiver lists, SMS, warmup, geo | 900s |
+
+   **`timed` exists because `low` could not keep a promise.** A promotion set to
+   arrive two minutes after a signup sat behind 900s campaign fan-outs, and on
+   2026-12-28 behind 10,702 of them. Nothing long-running may be queued on
+   `timed`; a job there that can run for minutes defeats its purpose.
+
+   Each queue has its own supervisor pool (`deploy/supervisor/casino-worker.conf`).
+   **A new queue name needs a worker listening on it BEFORE the code that
+   dispatches to it ships**, or those jobs sit in Redis unread.
 
 ---
 

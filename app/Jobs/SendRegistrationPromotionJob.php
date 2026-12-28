@@ -11,6 +11,7 @@ use App\Services\PostVerificationPromotionEmailService;
 use App\Support\Mail\PacedDelivery;
 use App\Support\Mail\SendingAccount;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\{InteractsWithQueue, SerializesModels};
@@ -50,7 +51,7 @@ use Throwable;
  * through the same mailbox Schedule Setting uses, so one message per person
  * still adds up to a bulk stream. {@see hasRateSlot()}.
  */
-class SendRegistrationPromotionJob implements ShouldQueue
+class SendRegistrationPromotionJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable;
     use InteractsWithQueue;
@@ -58,7 +59,21 @@ class SendRegistrationPromotionJob implements ShouldQueue
     use SerializesModels;
 
     /** Bulk fan-out, like every other promotion send. */
-    public const string ON_QUEUE = 'low';
+    /*
+     * THE `timed` QUEUE, NOT `low`.
+     *
+     * This message carries a PROMISE ABOUT WHEN it arrives — the operator sets
+     * a delay in minutes and the sweep honours it to the minute. `low` cannot
+     * keep that promise: it also carries campaign fan-outs at 900s a job and
+     * batches at 240s, so a message due two minutes after a signup waited
+     * behind whatever bulk send happened to be running. On 2026-12-28 it
+     * waited behind 10,702 of them.
+     *
+     * `timed` is for per-recipient sends whose SCHEDULE is the point. It is
+     * drained by its own worker pool, with the bulk pool as a fallback, and
+     * nothing long-running is ever queued on it.
+     */
+    public const string ON_QUEUE = 'timed';
 
     /** One retry for transient infrastructure failures. */
     public int $tries = 2;
@@ -70,6 +85,37 @@ class SendRegistrationPromotionJob implements ShouldQueue
      * already applied; declared so the job no longer depends on worker flags.
      */
     public int $timeout = 60;
+
+    /*
+     * ONE JOB PER RECIPIENT IN FLIGHT, NOT ONE PER SWEEP.
+     *
+     * The sweep that queues this runs EVERY MINUTE and selects on a marker the
+     * JOB writes, not one the sweep writes. That is deliberate — a job lost
+     * before it runs is simply picked up by the next sweep, which is what makes
+     * the stream self-healing — but it means that while the queue is not
+     * draining, every sweep queues the same people again. On 2026-12-28 that
+     * turned 408 recipients into 10,702 jobs in under an hour.
+     *
+     * ShouldBeUnique closes that without giving up the self-healing: the lock is
+     * taken at DISPATCH and released when the job finishes, so a sweep running
+     * while the previous job is still queued adds nothing. If the job is lost
+     * outright the lock expires after `uniqueFor` and the next sweep re-queues
+     * it, exactly as before.
+     *
+     * `uniqueFor` is 30 minutes: long enough that a backlog draining at a few
+     * sends a second never re-queues itself, short enough that a genuinely lost
+     * job is retried within the half hour rather than never.
+     *
+     * It needs a cache store with locks. This project runs CACHE_STORE=redis
+     * everywhere; on a store without them Laravel would fall back to dispatching
+     * every time, which is the behaviour this replaces, not a new failure.
+     */
+    public int $uniqueFor = 1800;
+
+    public function uniqueId(): string
+    {
+        return 'registration-promotion:' . $this->memberId;
+    }
 
     public function __construct(public readonly int $memberId)
     {

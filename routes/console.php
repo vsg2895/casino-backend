@@ -54,18 +54,29 @@ Schedule::command('promotions:dispatch-due')
  * a template's send time is a wall-clock instant (anchor + N days, same time
  * of day), so a coarser tick would deliver late by up to its own interval.
  *
- * withoutOverlapping() because the brief asks for it. It is belt-and-braces
- * here rather than the actual protection: the unique index on
- * `bonus_template_sends` is what makes delivery once-only, and it holds across
- * workers and servers where a cache mutex does not. Note the deliberate
- * ABSENCE of it on promotions:dispatch-verification below — that was removed
- * on purpose, so a killed run costs one missed minute instead of needing
- * schedule:clear-cache to recover. The same risk applies here; the expiry
- * keeps it bounded.
+ * NO withoutOverlapping(), for the same reason it was removed from
+ * promotions:dispatch-verification below: a stranded cache lock SILENTLY MUTES
+ * the command, and because a lock's TTL is fixed when it is taken, shipping a
+ * shorter expiry does not shorten one that is already stuck. Without it a
+ * killed run costs one missed minute instead of needing schedule:clear-cache.
+ *
+ * It was never the protection anyway, and now it is not even belt-and-braces.
+ * Delivery is once-only because of TWO guards that hold across workers and
+ * servers, which a cache mutex does not:
+ *
+ *   - the unique index on `bonus_template_sends`, which is what stops a second
+ *     send, and
+ *   - ShouldBeUnique on SendBonusTemplateJob, which stops a second DISPATCH —
+ *     so a sweep running while the previous minute's jobs are still queued
+ *     queues nobody twice. That is what turned 408 recipients into 10,702 jobs
+ *     on 2026-12-28 while the worker was down.
+ *
+ * onOneServer() stays. It is the one of the two that earns its lock: it is what
+ * keeps a second app server from running the same sweep, and unlike the
+ * overlap mutex a stranded lock here expires within the minute.
  */
 Schedule::command('bonus-templates:dispatch')
     ->everyMinute()
-    ->withoutOverlapping(5)
     ->onOneServer();
 
 Schedule::command('promotions:dispatch-verification')
