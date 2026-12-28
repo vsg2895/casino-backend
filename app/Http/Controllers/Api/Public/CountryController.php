@@ -183,13 +183,16 @@ class CountryController extends Controller
                     ])
                     ->paginate(self::PER_PAGE, ['*'], 'page', $page);
 
-                // `featuredSpecialOffer` is visibility-gated for the same reason
-                // it is on every other public surface: switching an offer off must
-                // remove its card everywhere, and an unconstrained load would keep
-                // serving the hidden offer here.
+                // `featuredSpecialOffer` is gated here exactly as it is in
+                // Public\CasinoController and Public\CategoryController: switched
+                // on AND claimable. BOTH gates, because an offer leaving the
+                // shelf has to leave every public surface at once, and this load
+                // checked only `active` — so a country page went on serving a
+                // card whose stated end date had passed, while the casino page it
+                // links to and the category catalog beside it had both dropped it.
                 $paginator->getCollection()->load([
                     'categories',
-                    'featuredSpecialOffer' => fn ($query) => $query->where('active', true),
+                    'featuredSpecialOffer' => fn ($query) => $query->where('active', true)->claimable(),
                     // The bonus type, for the same reason Public\CasinoController
                     // eager-loads it: SpecialOfferResource renders
                     // `bonus_category_slug` and `bonus_category_name`

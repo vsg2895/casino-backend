@@ -6,6 +6,8 @@ namespace Tests\Feature;
 
 use App\Models\Casino;
 use App\Models\Category;
+use App\Models\Continent;
+use App\Models\Country;
 use App\Models\Site;
 use App\Models\SpecialOffer;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -156,5 +158,84 @@ class PublicOfferVisibilityTest extends TestCase
         $this->categoryCasinoWithFeatured($site, ['active' => false]);
 
         $this->assertNull($this->featuredOnCategoryPage($site, $key));
+    }
+
+    // ── /countries/{slug} featured offer ──────────────────────────────────
+
+    /*
+     * The same four cases as the category catalog above, on the other listing
+     * that embeds a featured offer per casino.
+     *
+     * They are spelled out again rather than shared, because the two pages
+     * reached the same answer through DIFFERENT code: the country listing built
+     * its own eager load and gated it on `active` alone, so an offer whose end
+     * date had passed stayed on the country page after the casino page and the
+     * category catalog had both stopped showing it. Nothing failed — the card
+     * simply advertised a dead offer. A test per surface is what makes the next
+     * copy of that load fail out loud.
+     */
+
+    private function countryCasinoWithFeatured(Site $site, array $offerAttrs): Casino
+    {
+        $continent = Continent::query()->firstOrCreate(
+            ['slug' => 'europe'],
+            ['name' => 'Europe', 'position' => 10],
+        );
+        $country = Country::query()->firstOrCreate(
+            ['slug' => 'germany'],
+            [
+                'continent_id' => $continent->id,
+                'name'         => 'Germany',
+                'code'         => 'DE',
+                'position'     => 10,
+                'active'       => true,
+            ],
+        );
+
+        $casino = $this->attachedCasino($site);
+        $casino->countries()->attach($country->id);
+        $offer = SpecialOffer::factory()->for($casino)->create($offerAttrs);
+        $casino->forceFill(['featured_special_offer_id' => $offer->id])->save();
+
+        return $casino;
+    }
+
+    private function featuredOnCountryPage(Site $site, string $key): mixed
+    {
+        return $this->getJson($this->publicBase($site).'/countries/germany', $this->siteHeaders($key))
+            ->assertOk()
+            ->json('data.casinos.0.featured_special_offer');
+    }
+
+    public function test_country_page_keeps_a_claimable_featured_offer(): void
+    {
+        [$site, $key] = $this->siteWithKey(['countries_enabled' => true]);
+        $this->countryCasinoWithFeatured($site, ['expires_at' => now()->addWeek()->toDateString()]);
+
+        $this->assertNotNull($this->featuredOnCountryPage($site, $key));
+    }
+
+    public function test_country_page_keeps_a_featured_offer_expiring_today(): void
+    {
+        [$site, $key] = $this->siteWithKey(['countries_enabled' => true]);
+        $this->countryCasinoWithFeatured($site, ['expires_at' => now()->toDateString()]);
+
+        $this->assertNotNull($this->featuredOnCountryPage($site, $key));
+    }
+
+    public function test_country_page_drops_an_expired_featured_offer(): void
+    {
+        [$site, $key] = $this->siteWithKey(['countries_enabled' => true]);
+        $this->countryCasinoWithFeatured($site, ['expires_at' => now()->subDay()->toDateString()]);
+
+        $this->assertNull($this->featuredOnCountryPage($site, $key));
+    }
+
+    public function test_country_page_drops_a_switched_off_featured_offer(): void
+    {
+        [$site, $key] = $this->siteWithKey(['countries_enabled' => true]);
+        $this->countryCasinoWithFeatured($site, ['active' => false]);
+
+        $this->assertNull($this->featuredOnCountryPage($site, $key));
     }
 }
