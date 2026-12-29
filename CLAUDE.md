@@ -257,6 +257,8 @@ php artisan queue:work --queue=high,low   # required — nothing runs on the def
 php artisan schedule:work                 # dev substitute for cron
 php artisan migrate
 php artisan countries:fetch-flags       # download country flags (idempotent)
+php artisan sites:set-legal-identity <slug> --address="…" --dry-run
+sh scripts/set-addresses.sh --dry-run   # the same, for EVERY site, in one pass
 php artisan tinker
 php artisan pail                          # readable live log
 vendor/bin/pint --dirty
