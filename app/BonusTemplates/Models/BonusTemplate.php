@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\BonusTemplates\Models;
 
+use App\Models\Concerns\TargetsPromotionRecipients;
+use App\Models\Country;
 use App\Models\Site;
 use App\Models\Casino;
 use Illuminate\Database\Eloquent\Builder;
@@ -26,16 +28,68 @@ use Illuminate\Support\Carbon;
  */
 class BonusTemplate extends Model
 {
+    // WHO this campaign is aimed at — countries and free spins. Shared verbatim
+    // with VerificationPromotionEmail, because one selector picks between them
+    // and has to ask both the same questions.
+    use TargetsPromotionRecipients;
     use SoftDeletes;
 
     public const string AUDIENCE_NEWSLETTER = 'newsletter';
 
     public const string AUDIENCE_USERS = 'users';
 
+    /**
+     * RETIRED — no longer offered, and still honoured where it is already set.
+     *
+     * Removed from the editor on 2026-12-28 at the owner's instruction: a
+     * campaign is now written for ONE list, and somebody who wants both makes
+     * two templates. The reason is targeting — a template carries countries and
+     * a free-spin type, and the two lists answer those questions from different
+     * columns, so one template covering both had to be a compromise between
+     * them.
+     *
+     * The constant, {@see self::sendsToNewsletters()} and
+     * {@see self::sendsToUsers()} all keep handling it, and so does the sweep.
+     * A template already saved as `both` in production therefore keeps mailing
+     * exactly who it was mailing — nothing stops, nothing doubles, and no
+     * migration rewrites a live campaign's audience behind an operator's back.
+     * It simply cannot be CHOSEN any more: {@see self::selectableAudiences()}
+     * is what the form and the validation offer.
+     */
     public const string AUDIENCE_BOTH = 'both';
 
     /** @var list<string> */
     public const array AUDIENCES = [self::AUDIENCE_NEWSLETTER, self::AUDIENCE_USERS, self::AUDIENCE_BOTH];
+
+    /**
+     * What an operator may CHOOSE, as opposed to what the table may CONTAIN.
+     *
+     * The two differ by exactly one value — see {@see self::AUDIENCE_BOTH}.
+     * Validation is built from this list plus, for an edit, whatever the row
+     * already holds; that grandfathering is what lets an existing `both`
+     * campaign be renamed or recoloured without the save being refused over a
+     * field nobody touched.
+     *
+     * @var list<string>
+     */
+    public const array SELECTABLE_AUDIENCES = [self::AUDIENCE_NEWSLETTER, self::AUDIENCE_USERS];
+
+    /**
+     * The values this particular record may be saved with.
+     *
+     * The selectable ones, plus its own current value when that is a retired
+     * one. A NEW template (no audience yet) gets the selectable list alone.
+     *
+     * @return list<string>
+     */
+    public function selectableAudiences(): array
+    {
+        $current = (string) $this->audience;
+
+        return $current !== '' && ! in_array($current, self::SELECTABLE_AUDIENCES, true)
+            ? [...self::SELECTABLE_AUDIENCES, $current]
+            : self::SELECTABLE_AUDIENCES;
+    }
 
     public const string SCOPE_ALL = 'all_sites';
 
@@ -313,6 +367,20 @@ class BonusTemplate extends Model
         'include_existing',
         'is_active',
         'activated_at',
+        /*
+         * TARGETING. The countries themselves are a pivot and are synced by the
+         * controller, not mass-assigned; these four are the columns beside it.
+         *
+         * `default_country` and the country list are mutually exclusive, and so
+         * are `all_free_spins_types` and `free_spins_type_id` — the Form Request
+         * enforces both pairs, because a template that is somehow neither can
+         * never match anybody and one that is both would be matched twice at
+         * different tiers.
+         */
+        'default_country',
+        'for_free_spin_offer',
+        'all_free_spins_types',
+        'free_spins_type_id',
     ];
 
     protected function casts(): array
@@ -331,6 +399,10 @@ class BonusTemplate extends Model
             'button_text_font_size'  => 'integer',
             'include_existing'       => 'boolean',
             'is_active'              => 'boolean',
+            'default_country'        => 'boolean',
+            'for_free_spin_offer'    => 'boolean',
+            'all_free_spins_types'   => 'boolean',
+            'free_spins_type_id'     => 'integer',
             'activated_at'           => 'datetime',
         ];
     }
@@ -396,6 +468,53 @@ class BonusTemplate extends Model
             (array) ($this->bonus_rows ?? []),
             static fn (mixed $row): bool => is_array($row),
         ));
+    }
+
+    /**
+     * {@see TargetsPromotionRecipients::overlapCandidates()} for this section.
+     *
+     * Same delay, both switched on, not me — and two more this section has that
+     * the post-verification one does not:
+     *
+     *   AUDIENCE, because a newsletter campaign and a members campaign reach
+     *   two different populations and can carry identical targeting without
+     *   either getting in the other's way.
+     *
+     *   RECIPIENT SCOPE, for the same reason: `all_sites` and `selected_sites`
+     *   are different audiences even when everything else matches. The
+     *   SELECTED SITES themselves are deliberately NOT compared — two
+     *   campaigns scoped to overlapping-but-unequal site lists are a genuine
+     *   overlap for the sites they share, and warning only on an exact match
+     *   would miss it. Comparing scope alone over-warns slightly, which is the
+     *   right direction for a warning.
+     */
+    public function overlapCandidates(): \Illuminate\Database\Eloquent\Builder
+    {
+        return static::query()
+            ->where('is_active', true)
+            ->where('delay_days', $this->delay_days)
+            ->where('audience', $this->audience)
+            ->where('recipient_scope', $this->recipient_scope)
+            ->whereKeyNot($this->getKey())
+            ->orderBy('id');
+    }
+
+    /**
+     * {@see TargetsPromotionRecipients::countries()} for this section.
+     *
+     * The pivot table is named conventionally here — `bonus_template_country` —
+     * unlike its post-verification twin, whose conventional name would overflow
+     * MySQL's 64-character identifier limit. Stated explicitly all the same, so
+     * the two relations read identically and neither depends on a convention
+     * the other cannot follow.
+     */
+    public function countries(): BelongsToMany
+    {
+        return $this->belongsToMany(Country::class, 'bonus_template_country')
+            // Ordered, so the admin lists them the way the Countries grid does
+            // and two templates with the same set render identically.
+            ->orderBy('countries.position')
+            ->orderBy('countries.name');
     }
 
     /** The BRANDING site — from name, from address, links, footer. Not recipients. */
@@ -516,12 +635,27 @@ class BonusTemplate extends Model
      * has to keep meaning all sites as the network grows, which it cannot do
      * if the list is resolved once and stored.
      *
+     * READS THE EAGER-LOADED RELATION when there is one, and that is not a
+     * micro-optimisation: the sweep asks this question once per candidate
+     * campaign per person, so a fresh pivot query here is a batch of 500 people
+     * against four campaigns turning into 2,000 queries in a scheduled command.
+     * `relationLoaded()` rather than `loadMissing()` — loading it lazily would
+     * be the same N+1 wearing a different name, and outside production the
+     * platform logs a lazy load as a warning precisely so it is noticed.
+     *
      * @return list<int>|null
      */
     public function recipientSiteIds(): ?array
     {
         if ($this->recipient_scope !== self::SCOPE_SELECTED) {
             return null;
+        }
+
+        if ($this->relationLoaded('recipientSites')) {
+            return $this->recipientSites
+                ->map(static fn (Site $site): int => (int) $site->id)
+                ->values()
+                ->all();
         }
 
         return $this->recipientSites()->pluck('sites.id')->map(static fn (mixed $id): int => (int) $id)->all();

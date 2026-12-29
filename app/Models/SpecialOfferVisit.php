@@ -24,6 +24,13 @@ use Illuminate\Support\Facades\DB;
  * what a proxy told us or what a page claimed, both of which can be wrong, and
  * `vpn_suspected` is a commercial classifier's opinion about an address range.
  * The admin screen labels them that way and so should any code reading this.
+ *
+ * ONE VISIT IS NOT ONE PAGE OPEN. A second hit on the same offer from the same
+ * address within thirty minutes reuses this row and increments `open_count`
+ * (see SpecialOfferVisitRecorder::DEDUP_MINUTES), so a row is a SESSION. The
+ * admin reports both: the visit count is traffic, `SUM(open_count)` is how
+ * many times the pages were actually opened, and the second is always the
+ * larger of the two.
  */
 class SpecialOfferVisit extends Model
 {
@@ -105,6 +112,40 @@ class SpecialOfferVisit extends Model
      * one IPv6 address at the same time, so disagreement between the two
      * families means nothing; the flag is about two different addresses within
      * one family, which is what a proxy in the path actually looks like.
+     *
+     * ── `vpn_suspected` IS ABOUT THE VISITOR'S OWN ADDRESS ─────────────────
+     *
+     * It reads the flags on the PRIMARY address and nothing else, and that is
+     * a correction made on 2026-12-29 after the screen reported 95% of all
+     * traffic as VPN. It used to be `$mismatch || $flagged`, where `$flagged`
+     * was "ANY public address on this visit is a proxy, a VPN or a hosting
+     * range" — and every visit carries several addresses that are not the
+     * visitor's:
+     *
+     *   `remote_addr` is always recorded (VisitorIpResolver::resolve), and on
+     *   this platform that is Cloudflare's edge or the load balancer;
+     *   `cf_connecting_ip` and the X-Forwarded-For chain are the Next.js
+     *   server, because the API is reached at its public hostname.
+     *
+     * Those are hosting ranges BY DEFINITION, so `is_hosting` was true on
+     * essentially every visit and the figure described our own infrastructure
+     * rather than anybody's browsing. `$mismatch` was no better as an input:
+     * the visitor's address and our server's address are two different IPv4
+     * addresses on the same visit, so it too was true almost always.
+     *
+     * `primary_ip` is the address the resolver settled on — `X-Visitor-IP`
+     * first, which the site's own server states about the browser that called
+     * it — so its verdict is a verdict about the VISITOR. That is the question
+     * this flag exists to answer.
+     *
+     * `ip_mismatch` is UNCHANGED and is still stored, still filterable and
+     * still shown: "the addresses on this visit disagree" is a real signal
+     * about the path. It is simply not the same claim as "this person is
+     * behind a VPN", and merging the two made both unreadable.
+     *
+     * A visit with no primary address, or whose primary address has no row,
+     * is NOT suspected: we have no verdict about them, and an unknown must not
+     * be reported as a positive.
      */
     public function refreshDerivedFlags(): void
     {
@@ -118,14 +159,18 @@ class SpecialOfferVisit extends Model
             static fn ($rows): bool => $rows->pluck('ip')->unique()->count() > 1
         );
 
-        $flagged = $public->contains(
-            static fn (SpecialOfferVisitIp $row): bool => $row->is_proxy || $row->is_vpn || $row->is_hosting
-        );
+        // The visitor's own address, not "any address this visit exposed".
+        $primary = $this->primary_ip === null
+            ? null
+            : $public->firstWhere('ip', $this->primary_ip);
+
+        $flagged = $primary !== null
+            && ((bool) $primary->is_proxy || (bool) $primary->is_vpn || (bool) $primary->is_hosting);
 
         $this->forceFill([
             'unique_ip_count' => $ips->pluck('ip')->unique()->count(),
             'ip_mismatch'     => $mismatch,
-            'vpn_suspected'   => $mismatch || $flagged,
+            'vpn_suspected'   => $flagged,
         ])->save();
     }
 

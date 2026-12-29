@@ -170,9 +170,13 @@ class IntroPanelAlignmentTest extends TestCase
     /**
      * The list layout keeps the same rule, measured on the GUTTER.
      *
-     * Here the heading and the intro are separate rows — the headline is
-     * centred under the masthead and the intro is left-aligned prose below it —
-     * so they share a horizontal gutter rather than a whole padding value.
+     * Here the heading and the intro are separate rows — the headline sits
+     * under the masthead and the intro is the prose below it — so they share a
+     * horizontal gutter rather than a whole padding value.
+     *
+     * (The headline in that layout was CENTRED until 2026-12-28, which is why
+     * the two were in separate rows to begin with. It is left-aligned now, with
+     * everything else that is read; EmailCopyAlignmentTest pins that.)
      */
     public function test_the_multi_layout_follows_the_same_rule(): void
     {

@@ -58,6 +58,36 @@ class NewsletterResource extends JsonResource
              */
             'declared_country_code' => $this->declared_country_code,
             'declared_country'      => Countries::name($this->declared_country_code),
+            /*
+             * WHERE ON THE SITE they subscribed, and what that page promised.
+             *
+             * `source_path` is on every row the client told us about; the other
+             * three are a SNAPSHOT of the offer, taken at the moment of signup
+             * and never refreshed. Editing that offer afterwards does not change
+             * them, by instruction — what somebody was offered when they handed
+             * over their address is a historical fact.
+             *
+             * The offer's TITLE travels with its id so the list can name it
+             * without a second request. `whenLoaded`, because only the admin
+             * listing eager-loads the relation and the offer may since have been
+             * deleted (the foreign key is nullOnDelete, so the snapshot survives
+             * a deleted offer and the title does not).
+             *
+             * The free-spin TYPE is the field the whole targeting chain compares,
+             * so its name is resolved here rather than left as an id for a client
+             * to look up.
+             */
+            'source_path'               => $this->source_path,
+            'special_offer_id'          => $this->special_offer_id === null ? null : (int) $this->special_offer_id,
+            'special_offer_title'       => $this->whenLoaded('specialOffer', fn () => $this->specialOffer?->title),
+            'signup_is_free_spin_offer' => (bool) $this->signup_is_free_spin_offer,
+            'signup_free_spins_type_id' => $this->signup_free_spins_type_id === null
+                ? null
+                : (int) $this->signup_free_spins_type_id,
+            'signup_free_spins_type'    => $this->whenLoaded(
+                'signupFreeSpinsType',
+                fn () => $this->signupFreeSpinsType?->name,
+            ),
             'region'       => $this->region,
             'city'         => $this->city,
             /*

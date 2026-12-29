@@ -114,7 +114,7 @@ final class PostVerificationPromotionTestSender
                 ...$credential,
             ]);
 
-            $this->record($site, $to, VerificationPromotionSend::STATUS_FAILED, $e->getMessage());
+            $this->record($site, $config, $to, VerificationPromotionSend::STATUS_FAILED, $e->getMessage());
 
             return PromotionTestSendResult::failed(
                 'Could not send test email via '.$credential['source']
@@ -131,7 +131,7 @@ final class PostVerificationPromotionTestSender
         // real fate in the Activity Feed when it does not appear in an inbox.
         $messageId = $sent?->getSymfonySentMessage()?->getMessageId();
 
-        $this->record($site, $to, VerificationPromotionSend::STATUS_SUCCESS);
+        $this->record($site, $config, $to, VerificationPromotionSend::STATUS_SUCCESS);
 
         Log::info('Post-verification promotion test email sent', [
             'to' => $to,
@@ -161,12 +161,26 @@ final class PostVerificationPromotionTestSender
      * Flagged `is_test`, and deliberately NOT written to the shared promotion
      * history: that table drives the 24-hour dedup, and a test must never make
      * a real subscriber's send get skipped.
+     *
+     * IT DOES CARRY THE CAMPAIGN AND THE DELAY, which is what makes a test
+     * count against the sweep — and that was already the rule: a "Send test"
+     * delivers this exact campaign to a real inbox, so as far as the person
+     * reading it is concerned they have received it, and mailing them the same
+     * thing again would be the duplicate. The sweep's exclusion reads
+     * `(email, delay_minutes)`, so without these two columns a test send would
+     * silently have stopped counting.
+     *
+     * `send_key` is deliberately left NULL. A test is not a reservation: keying
+     * it would make a second test to the same address fail on the unique index
+     * rather than record a second test.
      */
-    private function record(Site $site, string $to, string $status, ?string $error = null): void
+    private function record(Site $site, VerificationPromotionEmail $config, string $to, string $status, ?string $error = null): void
     {
         try {
             VerificationPromotionSend::create([
                 'site_id' => $site->id,
+                'template_id' => $config->id,
+                'delay_minutes' => max(0, (int) $config->delay_minutes),
                 'email' => $to,
                 'status' => $status,
                 'error' => $error === null ? null : mb_strimwidth($error, 0, 500, '…'),

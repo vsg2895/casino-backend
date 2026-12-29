@@ -11,7 +11,10 @@ use App\Models\SpecialOfferVisit;
 use App\Support\SchemaGuard;
 use App\Models\SpecialOfferVisitIp;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -32,6 +35,17 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 class SpecialOfferVisitController extends Controller
 {
     private const int PER_PAGE = 50;
+
+    /**
+     * How many countries the breakdown returns.
+     *
+     * Was ten, raised on 2026-12-29 when the owner asked for the real figure
+     * per country rather than a top ten. Fifty is a cap rather than a target:
+     * it keeps one stats call bounded while being more countries than this
+     * network has ever seen traffic from in a thirty-day window, and the
+     * screen folds the tail behind a toggle so the strip stays readable.
+     */
+    private const int TOP_COUNTRIES = 50;
 
     public function index(Request $request): AnonymousResourceCollection
     {
@@ -144,6 +158,32 @@ class SpecialOfferVisitController extends Controller
         $uniqueIps   = $uniqueIn(fn (): Builder => clone $base());
 
         /*
+         * PAGE OPENS, which is NOT the visit count beside it.
+         *
+         * A second hit on the same offer from the same address within thirty
+         * minutes reuses the existing row and increments `open_count`
+         * (SpecialOfferVisitRecorder::DEDUP_MINUTES), so a ROW is a session and
+         * the visit tiles count sessions. Every reload, every back-button
+         * return and every second look within the window was therefore
+         * invisible on this screen — which is exactly the gap the owner
+         * reported as "it shows less than people really open".
+         *
+         * Summed rather than counted, for the same reason the claim clicks
+         * are: the question is how many opens happened, not how many rows hold
+         * at least one.
+         *
+         * `open_count` is NOT NULL with a default of 1, so COALESCE is a guard
+         * for the empty set rather than for a row, and `opens >= visits`
+         * always holds.
+         */
+        $opensIn = static fn (callable $narrow): int => (int) $narrow()->sum('open_count');
+
+        $opensToday = $opensIn(fn (): Builder => self::onToday(clone $base()));
+        $opens7d    = $opensIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(7)));
+        $opens30d   = $opensIn(fn (): Builder => (clone $base())->where('special_offer_visits.created_at', '>=', now()->subDays(30)));
+        $opensTotal = $opensIn(fn (): Builder => clone $base());
+
+        /*
          * CLICKS ON CLAIM, summed rather than counted: one visit row can hold
          * several clicks, so COUNT would answer "how many visits clicked" and
          * SUM answers "how many clicks happened". Both are useful, so both are
@@ -169,24 +209,20 @@ class SpecialOfferVisitController extends Controller
 
         $clickedVisits = $hasClicks ? (clone $base())->where('claim_clicks', '>', 0)->count() : 0;
 
-        $topCountries = SpecialOfferVisitIp::query()
-            ->whereIn('special_offer_visit_id', (clone $base())->select('special_offer_visits.id'))
-            ->whereNotNull('country_code')
-            ->selectRaw('country_code, COUNT(DISTINCT special_offer_visit_id) as visits')
-            ->groupBy('country_code')
-            ->orderByDesc('visits')
-            ->limit(10)
-            ->get()
-            ->map(static fn ($row): array => [
-                'country_code' => $row->country_code,
-                'visits'       => (int) $row->visits,
-            ]);
+        $topCountries = $this->countries($base);
+        $unknownCountry = $this->countriesUnresolved($base);
 
         return response()->json([
             'visits_today'     => $today,
             'visits_7d'        => $week,
             'visits_30d'       => $month,
             'visits_total'     => $total,
+            // PAGE OPENS, always >= the visit count above: a reload inside the
+            // 30-minute window reuses the row instead of adding one.
+            'opens_today'      => $opensToday,
+            'opens_7d'         => $opens7d,
+            'opens_30d'        => $opens30d,
+            'opens_total'      => $opensTotal,
             // `unique_ips` stays the all-time figure it always was, so an admin
             // build made before the per-window tiles keeps working unchanged.
             'unique_ips'       => $uniqueIps,
@@ -199,15 +235,34 @@ class SpecialOfferVisitController extends Controller
             'claim_clicks_30d'   => $clicks30d,
             'claim_clicks_total' => $clicksTotal,
             'clicked_visits'     => $clickedVisits,
-            // Visits that clicked, over visits recorded — the funnel, in one
-            // number. Counted on VISITS, not on clicks, so a double tap cannot
-            // push it over 100%.
-            'click_rate_percent' => $total > 0 ? (int) round($clickedVisits / $total * 100) : 0,
+            /*
+             * Visits that clicked, over visits recorded — the funnel, in one
+             * number. Counted on VISITS, not on clicks, so a double tap cannot
+             * push it over 100%.
+             *
+             * ONE DECIMAL, not an integer. A real conversion here is a fraction
+             * of a percent — 16 clicked visits in 5,297 is 0.3% — and
+             * `(int) round()` turned every one of them into a flat "0%" printed
+             * beside a non-zero count, which reads as a broken tile rather than
+             * as a small number. `vpn_percent` carries the same decimal for the
+             * same reason: narrowing that flag to the visitor's own address
+             * (see SpecialOfferVisit::refreshDerivedFlags) moves it into the
+             * same sub-1% range, and shipping the identical rounding bug next
+             * to the one just fixed would be worse than leaving both.
+             */
+            'click_rate_percent' => $total > 0 ? round($clickedVisits / $total * 100, 1) : 0.0,
             'vpn_suspected'    => $vpn,
-            // Integer percent of the FILTERED set, not of all time — the tiles
-            // must describe the same rows the table below them shows.
-            'vpn_percent'      => $total > 0 ? (int) round($vpn / $total * 100) : 0,
+            // Percent of the FILTERED set, not of all time — the tiles must
+            // describe the same rows the table below them shows.
+            'vpn_percent'      => $total > 0 ? round($vpn / $total * 100, 1) : 0.0,
             'top_countries'    => $topCountries,
+            /*
+             * The visits the breakdown above CANNOT place, reported rather than
+             * dropped. Without it the country figures silently fail to add up
+             * to the total and nobody can tell whether that is missing traffic
+             * or unresolved geography.
+             */
+            'countries_unresolved' => $unknownCountry,
         ]);
     }
 
@@ -235,6 +290,138 @@ class SpecialOfferVisitController extends Controller
         }
 
         return response()->json(['queued' => $ids->count()]);
+    }
+
+    /**
+     * ONE COUNTRY PER VISIT: the country of the address the visit is anchored
+     * to, and nothing else.
+     *
+     * ── WHAT THIS REPLACED, AND WHY IT HAD TO ──────────────────────────────
+     *
+     * This used to group `special_offer_visit_ips` by country and count
+     * distinct visits in each. A visit holds SEVERAL address rows — the
+     * transport peer, every proxy header, both browser probes — and they
+     * resolve to DIFFERENT countries, so one visit was counted once in each of
+     * them. The breakdown therefore summed to far more than the visit total
+     * (measured on production, 2026-12-29: the top ten alone summed to 8,541
+     * against 5,297 visits), and the largest entry was not an audience at all:
+     * `remote_addr` is recorded on every single visit and on this platform it
+     * is Cloudflare or the load balancer, so the hosting country appeared
+     * EXACTLY as many times as there were visits. The owner read that as "the
+     * United States is our biggest market". It was our own servers.
+     *
+     * Now every visit contributes to exactly one country — the one its
+     * `primary_ip` resolves to, which is `X-Visitor-IP`, the address the
+     * site's own server states about the browser that called it. The figures
+     * add up, and a country means the people in it.
+     *
+     * ── THREE NUMBERS, BECAUSE THEY ANSWER THREE QUESTIONS ─────────────────
+     *
+     *   visitors  distinct `primary_ip` — HOW MANY PEOPLE, which is what was
+     *             asked for, and what the list is ordered by;
+     *   visits    sessions, the figure the tiles above show;
+     *   opens     SUM(open_count) — how many times the pages were opened,
+     *             always the largest of the three.
+     *
+     * A person whose address changes country between visits is counted in
+     * both, and there is no honest way around that: an address is the only
+     * identity this screen has.
+     *
+     * @param  callable(): Builder  $base
+     * @return list<array{country_code: string, country: string|null, visitors: int, visits: int, opens: int}>
+     */
+    private function countries(callable $base): array
+    {
+        return $base()->toBase()
+            ->joinSub(self::primaryGeo(), 'primary_geo', function (JoinClause $join): void {
+                $join->on('primary_geo.special_offer_visit_id', '=', 'special_offer_visits.id')
+                    ->on('primary_geo.ip', '=', 'special_offer_visits.primary_ip');
+            })
+            ->groupBy('primary_geo.country_code')
+            ->selectRaw(
+                'primary_geo.country_code as country_code,'
+                . ' MIN(primary_geo.country) as country,'
+                . ' COUNT(DISTINCT special_offer_visits.primary_ip) as visitors,'
+                . ' COUNT(*) as visits,'
+                . ' COALESCE(SUM(special_offer_visits.open_count), 0) as opens',
+            )
+            // People first, which is the question. Visits break a tie so the
+            // order is stable between two runs over unchanged data.
+            ->orderByDesc('visitors')
+            ->orderByDesc('visits')
+            ->limit(self::TOP_COUNTRIES)
+            ->get()
+            ->map(static fn (object $row): array => [
+                'country_code' => (string) $row->country_code,
+                'country'      => $row->country === null ? null : (string) $row->country,
+                'visitors'     => (int) $row->visitors,
+                'visits'       => (int) $row->visits,
+                'opens'        => (int) $row->opens,
+            ])
+            ->all();
+    }
+
+    /**
+     * The visits the breakdown cannot place, as the same three numbers.
+     *
+     * Reported rather than dropped. Geography is resolved by a queued job
+     * against a paid provider, so an exhausted quota, a provider outage or a
+     * visit recorded minutes ago all leave `country_code` null — and without
+     * this row the country figures would simply fail to add up to the total,
+     * with nothing to say whether that is missing traffic or missing lookups.
+     *
+     * A visit with no `primary_ip` at all lands here too, which is correct: it
+     * has no address, so it has no country.
+     *
+     * @param  callable(): Builder  $base
+     * @return array{visitors: int, visits: int, opens: int}
+     */
+    private function countriesUnresolved(callable $base): array
+    {
+        $row = $base()->toBase()
+            ->whereNotExists(function (QueryBuilder $sub): void {
+                $sub->from('special_offer_visit_ips')
+                    ->whereColumn('special_offer_visit_ips.special_offer_visit_id', 'special_offer_visits.id')
+                    ->whereColumn('special_offer_visit_ips.ip', 'special_offer_visits.primary_ip')
+                    ->whereNotNull('special_offer_visit_ips.country_code');
+            })
+            ->selectRaw(
+                'COUNT(*) as visits,'
+                . ' COUNT(DISTINCT special_offer_visits.primary_ip) as visitors,'
+                . ' COALESCE(SUM(special_offer_visits.open_count), 0) as opens',
+            )
+            ->first();
+
+        return [
+            'visitors' => (int) ($row->visitors ?? 0),
+            'visits'   => (int) ($row->visits ?? 0),
+            'opens'    => (int) ($row->opens ?? 0),
+        ];
+    }
+
+    /**
+     * The geography of each visit's own address, one row per (visit, address).
+     *
+     * Grouped, and that is load-bearing rather than tidy: the unique key on
+     * `special_offer_visit_ips` is (visit, ip, TYPE), so the same address seen
+     * both as `site_reported` and in an X-Forwarded-For chain is two rows.
+     * Joined ungrouped, that visit would be counted twice in its own country.
+     *
+     * `MIN()` over the two is a deterministic pick, not a judgement: they are
+     * the same address, so the provider returned the same answer for both.
+     *
+     * Served by `so_visit_ips_unique`, which leads on exactly this pair.
+     */
+    private static function primaryGeo(): QueryBuilder
+    {
+        return DB::table('special_offer_visit_ips')
+            ->selectRaw(
+                'special_offer_visit_id, ip,'
+                . ' MIN(country_code) as country_code,'
+                . ' MIN(country) as country',
+            )
+            ->whereNotNull('country_code')
+            ->groupBy('special_offer_visit_id', 'ip');
     }
 
     /**

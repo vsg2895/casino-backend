@@ -154,8 +154,16 @@ class RegistrationPromotionEndToEndTest extends TestCase
         ]);
         $newsletter->save();
 
+        $config = VerificationPromotionEmail::current();
+
         VerificationPromotionSend::create([
             'site_id'       => $member->site_id,
+            // The campaign and the delay the send was made at. Both are part of
+            // the record now: the sweep's exclusion is "has this address been
+            // mailed at THIS delay", so a history row without them describes a
+            // send nobody can place and is deliberately not counted.
+            'template_id'   => $config->id,
+            'delay_minutes' => max(0, (int) $config->delay_minutes),
             'newsletter_id' => null,
             'source'        => VerificationPromotionSend::SOURCE_NEWSLETTER,
             'email'         => self::EMAIL,
@@ -167,9 +175,22 @@ class RegistrationPromotionEndToEndTest extends TestCase
         $this->artisan('promotions:dispatch-verification')->assertSuccessful();
 
         Mail::assertNotSent(PostVerificationPromotionEmail::class);
-        $this->assertNotNull(
-            $member->refresh()->verification_promotion_sent_at,
-            'and the member is claimed, so the sweep stops reconsidering them every minute',
+
+        /*
+         * And the member is retired from the sweep — by the ADDRESS's send row
+         * rather than by a claim stamped on their own row without sending.
+         *
+         * The stronger of the two statements: the row says this address has
+         * been mailed at this delay, which is the rule, where the old claim
+         * column could only say "this member has had something at some point".
+         */
+        $this->assertTrue(
+            VerificationPromotionSend::alreadySentAtDelay(self::EMAIL, max(0, (int) $config->delay_minutes)),
+        );
+        $this->assertSame(
+            1,
+            VerificationPromotionSend::where('email', self::EMAIL)->count(),
+            'and no second history row is written for a send that did not happen',
         );
     }
 }

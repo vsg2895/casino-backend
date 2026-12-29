@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Models\Contracts\SignupGeoLocatable;
+use App\Models\Contracts\StatesCountry;
+use App\Support\Countries;
+use App\Support\EffectiveCountry;
 use App\Support\SchemaGuard;
 use Illuminate\Database\Eloquent\{Builder, SoftDeletes, Model};
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
 
-class Newsletter extends Model implements SignupGeoLocatable
+class Newsletter extends Model implements SignupGeoLocatable, StatesCountry
 {
     use SoftDeletes;
 
@@ -57,6 +60,21 @@ class Newsletter extends Model implements SignupGeoLocatable
             // from $fillable for the same reason — it is observed, not
             // submitted, and only DeviceProfile decides its shape.
             'signup_device' => 'array',
+            /*
+             * The SNAPSHOT of what the offer they subscribed from promised.
+             *
+             * Cast and deliberately absent from $fillable, like everything else
+             * about where a signup came from: these are DERIVED — the job reads
+             * them off the offer the source path names — and a request must
+             * never be able to state what somebody was promised.
+             *
+             * The boolean cast is not cosmetic: every caller asks
+             * `=== true`, and MySQL hands back the int 1, which fails that
+             * comparison silently. Found by SubscriptionSourceTest, 2026-12-28.
+             */
+            'signup_is_free_spin_offer' => 'boolean',
+            'signup_free_spins_type_id' => 'integer',
+            'special_offer_id'          => 'integer',
         ];
     }
 
@@ -295,6 +313,61 @@ class Newsletter extends Model implements SignupGeoLocatable
         return $query->whereNotNull('ip_address')
             ->whereNotNull('geo_resolved_at')
             ->whereNull('country_code');
+    }
+
+    /**
+     * The offer this subscription came from, or null.
+     *
+     * nullOnDelete, so this is null for a subscriber whose offer has since been
+     * deleted — while the SNAPSHOT beside it survives. That asymmetry is the
+     * point: "which offer was it" is an editorial question that may stop having
+     * an answer, and "what were they promised" must never stop having one.
+     */
+    public function specialOffer(): BelongsTo
+    {
+        return $this->belongsTo(SpecialOffer::class);
+    }
+
+    /**
+     * The KIND of free spins they were promised, snapshot at signup.
+     *
+     * restrictOnDelete, unlike the offer above: nulling this would destroy the
+     * fact itself — the row would say "this person had a free-spin offer" with
+     * no way to say which, and would match every free-spin template instead of
+     * one. So a type cannot be deleted while any subscriber's snapshot names it.
+     */
+    public function signupFreeSpinsType(): BelongsTo
+    {
+        return $this->belongsTo(FreeSpinsType::class, 'signup_free_spins_type_id');
+    }
+
+    /**
+     * {@see StatesCountry::selectedCountryCode()} — what the subscriber chose.
+     *
+     * Normalised on the way IN (the Form Request upper-cases before storing) so
+     * this is a read, not a repair. Put through normalise() all the same,
+     * because rows written by an import or by hand are not covered by that
+     * guarantee and a lower-case code must not become a second country.
+     */
+    public function selectedCountryCode(): ?string
+    {
+        return Countries::normalise($this->declared_country_code);
+    }
+
+    /**
+     * {@see StatesCountry::detectedCountryCode()} — where the signup address was.
+     *
+     * Returned WHATEVER `ip_source` says. An unattributable address — one the
+     * admin greys out because it is probably our own infrastructure — is still
+     * the only measurement there is, and dropping it here would move those
+     * people to the Default tier without anything saying so. The resolved value
+     * records that the country came from an address rather than from a person
+     * ({@see EffectiveCountry::SOURCE_IP}), which is the honest signal, and the
+     * send log carries it.
+     */
+    public function detectedCountryCode(): ?string
+    {
+        return Countries::normalise($this->country_code);
     }
 
     public function site(): BelongsTo

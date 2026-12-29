@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Admin;
 
+use App\Http\Requests\Admin\Concerns\ValidatesFreeSpinOffer;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StoreSpecialOfferRequest extends FormRequest
 {
+    use ValidatesFreeSpinOffer;
+
     public function authorize(): bool
     {
         return true;
@@ -48,7 +51,17 @@ class StoreSpecialOfferRequest extends FormRequest
             'terms_url'            => ['nullable', 'string', 'max:500', 'regex:#^https?://#'],
             'canonical_url' => ['nullable', 'string', 'max:500', 'regex:#^https?://#'],
             'noindex'       => ['sometimes', 'boolean'],
+            // "Is Free Spin Offer" and the type it demands. Only meaningful in
+            // the Special Offers category; the trait clears the pair everywhere
+            // else before these rules run.
+            ...$this->freeSpinRules(),
         ];
+    }
+
+    /** @return array<string, string> */
+    public function messages(): array
+    {
+        return $this->freeSpinMessages();
     }
 
     /**
@@ -59,6 +72,10 @@ class StoreSpecialOfferRequest extends FormRequest
      */
     protected function prepareForValidation(): void
     {
+        // No existing row on a create, so the effective category and flag are
+        // whatever the payload says.
+        $this->normaliseFreeSpinInput();
+
         if (! $this->has('name')) {
             return;
         }

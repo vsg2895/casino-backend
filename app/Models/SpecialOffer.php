@@ -44,6 +44,19 @@ class SpecialOffer extends Model
         'min_deposit',
         'max_cashout',
         'bonus_code',
+        /*
+         * FREE SPINS. The pair is only meaningful on an offer in the Special
+         * Offers bonus category, and the Form Requests enforce every rule about
+         * it — checked requires a type, unchecked forbids one, and moving the
+         * offer out of that category clears both. See StoreSpecialOfferRequest.
+         *
+         * Fillable because they ARE submitted, by the offer form. The rules
+         * live in the request rather than in a model hook so that a 422 names
+         * the field an editor can see, instead of a save silently rewriting
+         * what they chose.
+         */
+        'is_free_spin_offer',
+        'free_spins_type_id',
         'expires_at',
         'terms_url',
     ];
@@ -56,6 +69,8 @@ class SpecialOffer extends Model
             'rating' => 'integer',
             'sort_order' => 'integer',
             'active' => 'boolean',
+            'is_free_spin_offer' => 'boolean',
+            'free_spins_type_id' => 'integer',
         ];
     }
 
@@ -126,6 +141,36 @@ class SpecialOffer extends Model
      * for a different reason and its page serves the stricter
      * `index: false, follow: false` — that gate stays where it is.
      */
+    /**
+     * The kind of free spins this offer gives, or null.
+     *
+     * Non-null only while {@see $is_free_spin_offer} is true — the Form Requests
+     * keep the pair consistent on every write, and the category guard clears
+     * both when the offer leaves the Special Offers category.
+     */
+    public function freeSpinsType(): BelongsTo
+    {
+        return $this->belongsTo(FreeSpinsType::class);
+    }
+
+    /**
+     * Is this an offer that gives free spins of a KNOWN kind?
+     *
+     * Both halves, because either alone is a state the application says cannot
+     * exist and neither is safe to act on: a flag with no type would match every
+     * free-spin template rather than one, and a type with the flag off is a
+     * leftover from an offer that used to give spins.
+     *
+     * This is what the subscribe snapshot asks before recording anything — see
+     * {@see \App\Jobs\ProcessNewsletterSubscription}. An offer that answers
+     * false contributes no free-spin data at all, so a subscriber from its page
+     * is targeted as somebody WITHOUT a free-spin subscription.
+     */
+    public function givesKnownFreeSpins(): bool
+    {
+        return $this->is_free_spin_offer === true && $this->free_spins_type_id !== null;
+    }
+
     public function isIndexable(): bool
     {
         return ! $this->noindex;

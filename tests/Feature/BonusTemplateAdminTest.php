@@ -492,7 +492,10 @@ class BonusTemplateAdminTest extends TestCase
             // Rendered from the draft on screen, not from anything stored.
             && $mail->subjectLine === 'A bonus from Winpalack'
             // And the bonus read FRESH: there is no frozen snapshot to read.
-            && str_contains($mail->intro, '60% + 260 FS'));
+            // `blocks` is where the rendered copy lives — the mailable has
+            // carried its paragraphs there since the multi-casino layout
+            // landed, and `intro_text` is the placeholder-replaced HTML.
+            && str_contains($mail->blocks['intro_text'] ?? '', '60% + 260 FS'));
 
         // Nothing was created. A test must not be a side door to a campaign.
         $this->assertDatabaseCount('bonus_templates', 0);

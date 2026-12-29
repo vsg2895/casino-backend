@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Models\Concerns\TargetsPromotionRecipients;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Support\Carbon;
 
 /**
  * The single global "promotion after verification" template + its settings.
@@ -25,6 +29,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class VerificationPromotionEmail extends SitePromotionEmail
 {
+    // WHO this campaign is aimed at — countries and free spins. Shared verbatim
+    // with BonusTemplate, because one selector picks between them and has to
+    // ask both the same questions.
+    use TargetsPromotionRecipients;
+
     protected $table = 'verification_promotion_emails';
 
     /** Upper bound for the delay: 30 days in minutes. See the update request. */
@@ -181,6 +190,27 @@ class VerificationPromotionEmail extends SitePromotionEmail
         'provider',
         'sendgrid_key_id',
         'mailgun_key_id',
+
+        /*
+         * WHAT A LIST NEEDS. This table held exactly one row until 2026-12-28 —
+         * see the migration — so none of these existed.
+         *
+         * `activated_at` is NOT fillable: it is stamped by the controller when a
+         * campaign is switched on, and it is the backfill line, so a request
+         * that could set it could decide who counts as "already past the delay".
+         */
+        'name',
+        'include_existing',
+
+        /*
+         * TARGETING. The countries are a pivot and are synced by the controller;
+         * these four are the columns beside it. Spelled identically to
+         * `bonus_templates`, on purpose — one selector reads both.
+         */
+        'default_country',
+        'for_free_spin_offer',
+        'all_free_spins_types',
+        'free_spins_type_id',
     ];
 
     protected function casts(): array
@@ -188,6 +218,12 @@ class VerificationPromotionEmail extends SitePromotionEmail
         return [
             'active'          => 'boolean',
             'delay_minutes'   => 'integer',
+            'activated_at'         => 'datetime',
+            'include_existing'     => 'boolean',
+            'default_country'      => 'boolean',
+            'for_free_spin_offer'  => 'boolean',
+            'all_free_spins_types' => 'boolean',
+            'free_spins_type_id'   => 'integer',
             'intro_text_font_size' => 'integer',
             'button_text_font_size' => 'integer',
             'hidden_blocks'   => 'array',
@@ -201,15 +237,124 @@ class VerificationPromotionEmail extends SitePromotionEmail
     }
 
     /**
-     * The singleton row, created with defaults on first access.
+     * THE DEFAULT ROW — the oldest template, created with defaults if the table
+     * is empty.
      *
-     * Mirrors how each site's template is materialised by
-     * `Site::promotionEmailOrDefault()`, so the admin never has to "create"
-     * anything before editing.
+     * This used to be THE row: the table held exactly one, and `firstOrCreate([])`
+     * with no conditions was how every caller reached it. The table became a
+     * LIST on 2026-12-28, and this method deliberately survived rather than
+     * being replaced, because roughly twenty callers want "a template" rather
+     * than "the right template for this person":
+     *
+     *   the preview and the test-sender   an operator is looking at ONE template
+     *                                     and already knows which
+     *   the per-site override screens     overrides are global per site, not per
+     *                                     template, so they need any template to
+     *                                     render against
+     *   the branding and colour defaults  identical across templates by design
+     *
+     * WHO GETS WHICH TEMPLATE is a different question and is NOT answered here.
+     * That is the selector's job, over {@see self::scopeActive()} candidates
+     * with the same delay. A caller that uses this method to decide a RECIPIENT'S
+     * template is a bug — it would quietly send everybody the oldest one.
+     *
+     * `orderBy('id')` rather than the implicit order: with several rows,
+     * "whichever the database felt like" would make a preview show a different
+     * campaign on different requests.
      */
     public static function current(): self
     {
-        return static::query()->firstOrCreate([], self::defaults());
+        return static::query()->orderBy('id')->first()
+            // `fresh()`, because `create()` returns the instance it built from
+            // the array it was given — any column whose value came from the
+            // DDL's own default is NULL on that object. The one request that
+            // cannot simply re-read it later is this one.
+            ?? static::query()->create(self::defaults())->fresh();
+    }
+
+    /**
+     * {@see TargetsPromotionRecipients::countries()} for this section.
+     *
+     * The table name is stated because it HAS to be: the conventional pivot name
+     * for this model is `country_verification_promotion_email`, whose derived
+     * foreign-key name is 73 characters and MySQL's limit is 64. The migration
+     * explains the whole episode.
+     */
+    public function countries(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            Country::class,
+            'verification_promotion_countries',
+            'verification_promotion_email_id',
+            'country_id',
+        )
+            // Ordered as the Countries grid orders them, so two templates with
+            // the same set render identically.
+            ->orderBy('countries.position')
+            ->orderBy('countries.name');
+    }
+
+    /**
+     * {@see TargetsPromotionRecipients::overlapCandidates()} for this section.
+     *
+     * Same delay, both switched on, not me — and nothing else. Unlike bonus
+     * templates there is no audience and no site scope here: this stream
+     * carries ONE brand for every recipient and reaches both populations, so
+     * two campaigns with the same delay and the same targeting really are
+     * competing for the same people.
+     */
+    public function overlapCandidates(): Builder
+    {
+        return static::query()
+            ->where('active', true)
+            ->where('delay_minutes', $this->delay_minutes)
+            ->whereKeyNot($this->getKey())
+            ->orderBy('id');
+    }
+
+    /**
+     * The earliest DUE TIME this campaign will mail, or null for no limit.
+     *
+     * The twin of {@see \App\BonusTemplates\Models\BonusTemplate::eligibilityFloor()},
+     * deliberately identical so the selector has one rule:
+     *
+     *   include_existing = true   no floor. Everybody whose delay has elapsed is
+     *                             eligible, including people who verified years
+     *                             ago. This is what the single template did
+     *                             before there were many, and it is why the
+     *                             migration set the flag on the row that already
+     *                             existed — switching the feature on must not
+     *                             change who the running campaign mails.
+     *
+     *   include_existing = false  the floor is `activated_at`. Only people whose
+     *                             due time falls at or after the moment this
+     *                             campaign was switched on. The default for
+     *                             anything NEW, because the brief forbids
+     *                             activating a template from mailing the
+     *                             historical list.
+     *
+     * A template that has never been activated has `activated_at = null` with
+     * the flag off, which means it has no line yet — the sweep treats that as
+     * "nobody is eligible", not as "everybody".
+     */
+    public function eligibilityFloor(): ?Carbon
+    {
+        if ($this->include_existing) {
+            return null;
+        }
+
+        return $this->activated_at;
+    }
+
+    /**
+     * Campaigns that are switched on — the selector's candidate set.
+     *
+     * @param  Builder<VerificationPromotionEmail>  $query
+     * @return Builder<VerificationPromotionEmail>
+     */
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->where('active', true);
     }
 
     /**
@@ -228,6 +373,41 @@ class VerificationPromotionEmail extends SitePromotionEmail
         $domain = (string) config('services.sendgrid.from_domain', 'example.com');
 
         return [
+            /*
+             * The operator's label for the campaign.
+             *
+             * Here rather than only as a column default, because `current()`
+             * returns the instance it created WITHOUT re-reading it — so a
+             * column default would leave `name` null in memory on the very
+             * first access, which is the one request that cannot refresh.
+             * Found by PromotionTargetingAdminTest, 2026-12-28.
+             */
+            'name'              => 'Default',
+
+            /*
+             * THE LIST AND TARGETING DEFAULTS, stated here rather than left to
+             * the column defaults — for the reason `name` above is.
+             *
+             * `current()` returns the instance it just created without
+             * re-reading it, and the Store request lays this array under an
+             * incoming payload before validating it. In both cases a value that
+             * lives only in the DDL is NULL in memory, and `(bool) null` is
+             * false — so a brand-new campaign would report itself as neither
+             * default-country nor country-targeted, which is the one state the
+             * validator exists to refuse.
+             *
+             * `include_existing` is FALSE here and TRUE on the row the
+             * migration backfilled, and that difference is deliberate: anything
+             * NEW must have a backfill line or switching it on would mail the
+             * historical list, while the campaign that was already running never
+             * had one and must not acquire one.
+             */
+            'include_existing'     => false,
+            'default_country'      => true,
+            'for_free_spin_offer'  => false,
+            'all_free_spins_types' => false,
+            'free_spins_type_id'   => null,
+
             'from_name'         => '{{site_name}}',
             'from_email'        => 'offers@' . $domain,
             'subject'           => 'Your welcome offer at {{site_name}}',

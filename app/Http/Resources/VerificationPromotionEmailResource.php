@@ -104,6 +104,63 @@ class VerificationPromotionEmailResource extends JsonResource
             // ── Settings ─────────────────────────────────────────────────
             'active'            => $this->active,
             'delay_minutes'     => (int) $this->delay_minutes,
+
+            /*
+             * WHAT A LIST NEEDS. This table held one row until 2026-12-28.
+             *
+             * `activated_at` is the backfill line: with `include_existing` off,
+             * nobody whose due time fell before this instant is ever mailed.
+             * Re-stamped on every activation, and read-only from the client —
+             * only the activate endpoint writes it.
+             */
+            /*
+             * ANOTHER campaign aimed at exactly the same people, by name, or
+             * null.
+             *
+             * Not an error — both campaigns are valid and the selector is
+             * deterministic. What it warns about is that one of the two
+             * SILENTLY NEVER SENDS: the tie is broken by lowest id, and nothing
+             * else on the screen would reveal it.
+             *
+             * Computed per row. The lists here are a handful of campaigns, and
+             * the alternative — a map threaded through the controller — could
+             * go stale between the listing and the save.
+             */
+            'overlaps_with' => $this->overlappingCampaignName(),
+            'name'             => $this->name,
+            'include_existing' => (bool) $this->include_existing,
+            'activated_at'     => $this->activated_at?->toISOString(),
+
+            /*
+             * TARGETING — which countries and which free spins. Identical in
+             * shape to BonusTemplateResource, because one selector reads both
+             * sections and the two editors share a panel.
+             *
+             * `default_country` and `country_ids` are mutually exclusive by
+             * validation; the ids are sent even when empty so the editor can
+             * tell "the default campaign" from "a country campaign whose list
+             * failed to load". The two pseudo-rows (`europe`, `worldwide`) are
+             * ordinary members of `countries` and each is a TIER of its own.
+             */
+            'default_country' => (bool) $this->default_country,
+            'country_ids'     => $this->whenLoaded(
+                'countries',
+                fn (): array => $this->countries->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all(),
+            ),
+            'countries' => $this->whenLoaded(
+                'countries',
+                fn (): array => $this->countries->map(static fn ($c): array => [
+                    'id'         => (int) $c->id,
+                    'name'       => $c->name,
+                    'slug'       => $c->slug,
+                    'code'       => $c->code,
+                    'image_path' => $c->image_path,
+                ])->all(),
+            ),
+            'for_free_spin_offer'  => (bool) $this->for_free_spin_offer,
+            'all_free_spins_types' => (bool) $this->all_free_spins_types,
+            'free_spins_type_id'   => $this->free_spins_type_id === null ? null : (int) $this->free_spins_type_id,
+            'free_spins_type'      => $this->whenLoaded('freeSpinsType', fn () => $this->freeSpinsType?->name),
             'provider'          => $this->provider,
             'sendgrid_key_id'   => $this->sendgrid_key_id,
             'mailgun_key_id'    => $this->mailgun_key_id,

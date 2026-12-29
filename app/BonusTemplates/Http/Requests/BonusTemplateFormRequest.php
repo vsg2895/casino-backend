@@ -11,6 +11,7 @@ use App\BonusTemplates\Services\BonusSnapshot;
 use App\Models\Casino;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\Concerns\ValidatesPromotionTargeting;
 use Illuminate\Validation\Rule;
 
 /**
@@ -27,6 +28,10 @@ use Illuminate\Validation\Rule;
  */
 abstract class BonusTemplateFormRequest extends FormRequest
 {
+    // The country and free-spin targeting, identical in both promotion
+    // sections because one selector reads both.
+    use ValidatesPromotionTargeting;
+
     use ValidatesMessageBlocks;
 
     public function authorize(): bool
@@ -69,8 +74,21 @@ abstract class BonusTemplateFormRequest extends FormRequest
              */
             ...$this->messageBlockRules(),
 
-            'audience'        => [$p, Rule::in(BonusTemplate::AUDIENCES)],
+            /*
+             * SELECTABLE, not every value the column may hold.
+             *
+             * "Both" was retired on 2026-12-28 — a campaign is written for one
+             * list now, and somebody who wants both makes two templates. A
+             * template ALREADY saved as `both` keeps its value and keeps
+             * mailing exactly who it was mailing: selectableAudiences() adds the
+             * row's own current value back, so renaming or recolouring such a
+             * campaign is not refused over a field nobody touched. See
+             * BonusTemplate::AUDIENCE_BOTH.
+             */
+            'audience'        => [$p, Rule::in(($this->template() ?? new BonusTemplate())->selectableAudiences())],
             'recipient_scope' => [$p, Rule::in(BonusTemplate::SCOPES)],
+
+            ...$this->targetingRules($p),
 
             /*
              * Only meaningful under `selected_sites`, and then it must not be
@@ -109,6 +127,10 @@ abstract class BonusTemplateFormRequest extends FormRequest
     {
         $validator->after(function (Validator $v): void {
             $this->refuseEmptyingALiveList($v);
+            // The two exclusive pairs — Default country XOR a country list, and
+            // one free-spin type XOR all of them. Fed the STORED targeting so a
+            // partial update is judged against what will actually be saved.
+            $this->validateTargeting($v, $this->storedTargeting());
 
             if ($this->effectiveScope() !== BonusTemplate::SCOPE_SELECTED) {
                 return;
@@ -127,6 +149,46 @@ abstract class BonusTemplateFormRequest extends FormRequest
                 );
             }
         });
+    }
+
+    /**
+     * Clear the free-spin fields when the feature is switched off.
+     *
+     * {@see ValidatesPromotionTargeting::normaliseTargetingInput()} for why only
+     * that one direction is cleaned and the country pair is not.
+     */
+    protected function prepareForValidation(): void
+    {
+        $this->normaliseTargetingInput();
+    }
+
+    /**
+     * The targeting already stored on this campaign, or [] on create.
+     *
+     * What makes a partial update judgeable: an absent field means "leave the
+     * stored value alone", so the cross-field checks have to see the stored
+     * value rather than treating the absence as a false.
+     *
+     * @return array<string, mixed>
+     */
+    private function storedTargeting(): array
+    {
+        $template = $this->template();
+
+        if ($template === null) {
+            // A create: the column defaults, so a campaign that states no
+            // targeting is a Default-country one — what every campaign was
+            // before targeting existed.
+            return $this->targetingCreateDefaults();
+        }
+
+        return [
+            'default_country'      => (bool) $template->default_country,
+            'country_ids'          => $template->targetedCountryIds(),
+            'for_free_spin_offer'  => (bool) $template->for_free_spin_offer,
+            'all_free_spins_types' => (bool) $template->all_free_spins_types,
+            'free_spins_type_id'   => $template->free_spins_type_id,
+        ];
     }
 
     /**

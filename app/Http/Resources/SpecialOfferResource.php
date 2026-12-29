@@ -88,6 +88,33 @@ class SpecialOfferResource extends JsonResource
             'rating'             => (int) $this->rating,
             'sort_order'         => (int) $this->sort_order,
             'active'             => (bool) $this->active,
+            /*
+             * FREE SPINS — ADMIN ONLY, and the gate is the loaded relation.
+             *
+             * This resource serves BOTH the admin and the public endpoints, and
+             * these two fields are internal targeting data: they decide which
+             * promotion template a subscriber from this offer's page receives,
+             * and nothing on a site renders them. Adding them unconditionally
+             * would change the public payload every one of 32 sites caches, and
+             * put a field in `shared/types/specialOffer.ts` — which IS shipped
+             * to those sites — that none of them has any use for.
+             *
+             * So both are attached only when `freeSpinsType` has been eager
+             * loaded, which only the admin controller does. The public response
+             * stays byte-identical to what it was before this feature.
+             *
+             * BOTH behind the SAME gate on purpose. `is_free_spin_offer` is a
+             * plain column and would happily render on its own, and a consumer
+             * seeing the flag without the type would have to guess at the half
+             * that decides the targeting.
+             */
+            ...($this->relationLoaded('freeSpinsType') ? [
+                'is_free_spin_offer' => (bool) $this->is_free_spin_offer,
+                'free_spins_type_id' => $this->free_spins_type_id === null ? null : (int) $this->free_spins_type_id,
+                // The NAME too, so the admin list can print it without a second
+                // request and without holding its own copy of the type table.
+                'free_spins_type'    => $this->freeSpinsType?->name,
+            ] : []),
             // ISO-8601 STRING, not the Carbon instance. These responses are cached
             // via SiteCache, and a serialized Carbon returns as
             // __PHP_Incomplete_Class — so the cached copy shipped a broken object

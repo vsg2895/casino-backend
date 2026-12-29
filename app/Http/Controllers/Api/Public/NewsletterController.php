@@ -130,6 +130,13 @@ class NewsletterController extends Controller
              * whether "de" and "DE" are the same country.
              */
             $request->validated('country_code'),
+            /*
+             * WHICH PAGE they subscribed from. Forwarded raw: the job runs it
+             * through App\Support\SignupSource, which is the one place that
+             * strips the origin, the query and the fragment and decides what is
+             * stored. Normalising here would be a second opinion to keep in step.
+             */
+            $request->validated('source_path'),
         );
 
         // `email_sent` so the form can tell the visitor the truth. Without it the

@@ -50,7 +50,24 @@ class ForumAuthController extends Controller
 
         $link = $this->accounts->register(
             $site,
-            $request->safe()->only(['display_name', 'email', 'password']),
+            /*
+             * `declared_country_code` rides along with the other fillable
+             * fields rather than being written afterwards, because unlike
+             * consent, the device and the origin it IS a submitted fact about
+             * the account — the member chose it — and the model marks it
+             * fillable for exactly that reason. The request has already
+             * normalised it to an upper-case code this application recognises,
+             * or to null for "not stated".
+             *
+             * Renamed on the way in: the form posts `country_code` (the same
+             * name the subscribe form uses, so one picker component serves
+             * both), and the column is `declared_country_code` because the row
+             * carries a second, OBSERVED country beside it.
+             */
+            [
+                ...$request->safe()->only(['display_name', 'email', 'password']),
+                'declared_country_code' => $request->validated('country_code'),
+            ],
             $this->ips->resolveOrigin($request),
             $request->boolean('marketing_consent'),
             /*

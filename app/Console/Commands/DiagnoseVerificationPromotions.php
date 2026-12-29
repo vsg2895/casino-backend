@@ -130,6 +130,22 @@ class DiagnoseVerificationPromotions extends Command
 
         $this->line('');
         $this->info('── 4. Subscriber funnel (all sites) ──');
+        /*
+         * ONE ROW BELOW IS NOW A HINT RATHER THAN THE RULE.
+         *
+         * "not already sent/claimed" reads `verification_promotion_sent_at`,
+         * which stopped being the gate on 2026-12-29: the section holds a LIST
+         * of campaigns at different delays and one person may legitimately
+         * receive several, so the real exclusion is a row in
+         * `verification_promotion_sends` for THIS delay. The column is still
+         * stamped on the first successful send, which is why the row is still
+         * worth printing — it just UNDERSTATES eligibility for anybody in a
+         * drip sequence.
+         */
+        $this->comment(
+            '    (the "not already sent/claimed" row reads the legacy claim column; the real '
+            . 'exclusion is a verification_promotion_sends row at the same delay)',
+        );
         // Each step is the previous one plus one more condition, so the row where
         // the number collapses to zero is the reason nobody is eligible.
         $base = Newsletter::query();
@@ -163,6 +179,7 @@ class DiagnoseVerificationPromotions extends Command
          */
         $this->line('');
         $this->info('── 4b. Registered-member funnel (all sites) ──');
+        $this->comment('    (same caveat as above on the last row)');
         $members = ForumUser::query();
         $memberSteps = [
             'Members total'                   => (clone $members),

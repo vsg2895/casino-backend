@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Concerns\SendsAdminTestEmail;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\SendTestSiteEmailRequest;
+use App\Http\Requests\Admin\StoreVerificationPromotionEmailRequest;
 use App\Http\Requests\Admin\UpdateVerificationPromotionEmailRequest;
 use App\Http\Requests\Admin\UpdateVerificationPromotionOverrideRequest;
 use App\Http\Resources\VerificationPromotionEmailResource;
@@ -22,6 +23,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Admin management of the ONE global post-verification promotion.
@@ -132,6 +135,264 @@ class VerificationPromotionEmailController extends Controller
             ->withStatus($request->query('status'))
             ->sentFrom($request->query('sent_from'), $tz)
             ->sentUntil($request->query('sent_to'), $tz);
+    }
+
+    /**
+     * EVERY campaign, oldest first.
+     *
+     * This section held exactly one template until 2026-12-28 and the screen was
+     * a single form. It is a list now, so a campaign can be written per country
+     * and per free-spin type, exactly as bonus templates already are.
+     *
+     * Oldest first rather than newest: the first row is the one that existed
+     * before there were many — the Default-country fallback — and a list whose
+     * top row keeps changing is a list nobody builds a habit around. It also
+     * matches the selector's own tie-break, which is lowest id, so the screen
+     * reads in the order the code resolves.
+     */
+    public function index(): AnonymousResourceCollection
+    {
+        return VerificationPromotionEmailResource::collection(
+            VerificationPromotionEmail::query()
+                ->with(['countries:id,name,slug,code,image_path', 'freeSpinsType:id,name'])
+                ->orderBy('id')
+                ->get(),
+        );
+    }
+
+    /** One campaign. */
+    public function showOne(VerificationPromotionEmail $verificationPromotionEmail): JsonResponse
+    {
+        return response()->json(
+            new VerificationPromotionEmailResource($this->loaded($verificationPromotionEmail)),
+        );
+    }
+
+    /**
+     * Create a campaign.
+     *
+     * STARTS PAUSED, always, and `active` in the payload is ignored for it —
+     * the same rule bonus templates follow. A campaign that could be born
+     * switched on would be a campaign nobody had the chance to preview, and
+     * with `include_existing` unset it would immediately be eligible for
+     * everybody whose delay had already elapsed.
+     *
+     * The template's own fields come from the same request the singleton PUT
+     * uses, so there is one definition of what a valid campaign looks like.
+     */
+    public function store(StoreVerificationPromotionEmailRequest $request): JsonResponse
+    {
+        $data = $request->validated();
+
+        $template = DB::transaction(function () use ($data): VerificationPromotionEmail {
+            // Defaults first, so a create that states only a name and a subject
+            // still produces a complete, previewable template rather than a row
+            // of nulls.
+            $template = new VerificationPromotionEmail([
+                ...VerificationPromotionEmail::defaults(),
+                ...$data,
+            ]);
+
+            $template->active = false;
+            $template->activated_at = null;
+            $template->save();
+
+            $this->syncTargetCountries($template, $data);
+
+            return $template;
+        });
+
+        return response()->json(
+            new VerificationPromotionEmailResource($this->loaded($template)),
+            Response::HTTP_CREATED,
+        );
+    }
+
+    /** Save edits to one campaign. */
+    public function updateOne(
+        UpdateVerificationPromotionEmailRequest $request,
+        VerificationPromotionEmail $verificationPromotionEmail,
+    ): JsonResponse {
+        $data = $request->validated();
+
+        DB::transaction(function () use ($verificationPromotionEmail, $data): void {
+            $verificationPromotionEmail->update($data);
+            $this->syncTargetCountries($verificationPromotionEmail, $data);
+        });
+
+        return response()->json(
+            new VerificationPromotionEmailResource($this->loaded($verificationPromotionEmail->refresh())),
+        );
+    }
+
+    /**
+     * Delete a campaign.
+     *
+     * THE LAST ONE CANNOT GO. `VerificationPromotionEmail::current()` is read by
+     * roughly twenty callers that want "a template" rather than "the right
+     * template" — the preview, the test sender, the per-site override screens,
+     * the branding defaults — and it creates one from defaults when the table is
+     * empty. Deleting the last row would therefore not leave the feature empty;
+     * it would silently mint a blank replacement the next time any of those ran,
+     * discarding the operator's wording without saying so.
+     *
+     * Pausing is what "switch this off" means here, and the message says so.
+     */
+    public function destroy(VerificationPromotionEmail $verificationPromotionEmail): JsonResponse
+    {
+        if (VerificationPromotionEmail::query()->count() <= 1) {
+            return response()->json([
+                'deleted' => false,
+                'message' => 'This is the only post-verification campaign. Pause it instead of deleting it — '
+                    . 'with none at all, the next preview or test send would create a blank one and your wording '
+                    . 'would be gone.',
+            ], Response::HTTP_CONFLICT);
+        }
+
+        $name = (string) $verificationPromotionEmail->name;
+
+        // The country pivot cascades; the send HISTORY does not reference the
+        // template at all (it is keyed by site and address), so deleting a
+        // campaign never deletes a record of what was sent.
+        $verificationPromotionEmail->delete();
+
+        return response()->json(['deleted' => true, 'message' => "Campaign \"{$name}\" deleted."]);
+    }
+
+    /**
+     * Copy a campaign, paused.
+     *
+     * The same action bonus templates and special offers carry, and the reason
+     * is sharper here: the whole point of several campaigns is that they differ
+     * in TARGETING and are identical in everything else — forty-odd message and
+     * colour fields. Writing the second one by hand is how two campaigns end up
+     * with subtly different footers.
+     *
+     * `active` and `activated_at` are deliberately not copied: a duplicate is a
+     * draft, and inheriting a backfill line from the original would be a line
+     * stamped at a moment this copy did not exist.
+     */
+    public function duplicate(VerificationPromotionEmail $verificationPromotionEmail): JsonResponse
+    {
+        $copy = DB::transaction(function () use ($verificationPromotionEmail): VerificationPromotionEmail {
+            $copy = $verificationPromotionEmail->replicate(['active', 'activated_at', 'created_at', 'updated_at']);
+
+            $copy->name = $this->copyName((string) $verificationPromotionEmail->name);
+            $copy->active = false;
+            $copy->activated_at = null;
+            $copy->save();
+
+            /*
+             * `replicate()` copies columns, not relations, so a copy of a
+             * country-targeted campaign would arrive with `default_country = 0`
+             * and NO countries — the one state the validator exists to refuse,
+             * and a campaign that can never reach anybody while looking
+             * perfectly configured.
+             */
+            $copy->countries()->sync(
+                $verificationPromotionEmail->countries()->pluck('countries.id')->all(),
+            );
+
+            return $copy;
+        });
+
+        return response()->json(
+            new VerificationPromotionEmailResource($this->loaded($copy)),
+            Response::HTTP_CREATED,
+        );
+    }
+
+    /**
+     * Switch a campaign on, and stamp the backfill line.
+     *
+     * The stamp is the whole point. With `include_existing` off — the default
+     * for anything new — only people whose due time falls AT OR AFTER this
+     * instant are eligible, so switching a campaign on cannot mail the
+     * historical list. Re-stamped on every activation, so a campaign paused for
+     * a month and switched back on does not suddenly owe that month's
+     * subscribers an email.
+     */
+    public function activate(VerificationPromotionEmail $verificationPromotionEmail): JsonResponse
+    {
+        $verificationPromotionEmail->forceFill([
+            'active'       => true,
+            'activated_at' => now(),
+        ])->save();
+
+        return response()->json(
+            new VerificationPromotionEmailResource($this->loaded($verificationPromotionEmail)),
+        );
+    }
+
+    /**
+     * Switch a campaign off.
+     *
+     * `activated_at` is LEFT ALONE. It is a record of when this campaign last
+     * started, and the next activation overwrites it; clearing it here would
+     * mean a paused campaign briefly looks like one that has never run.
+     */
+    public function pause(VerificationPromotionEmail $verificationPromotionEmail): JsonResponse
+    {
+        $verificationPromotionEmail->forceFill(['active' => false])->save();
+
+        return response()->json(
+            new VerificationPromotionEmailResource($this->loaded($verificationPromotionEmail)),
+        );
+    }
+
+    /**
+     * The countries this campaign is aimed at, and ONLY when it is not the
+     * default one.
+     *
+     * The exact mirror of the bonus-template controller's method of the same
+     * name — read that one for why switching Default country ON clears the
+     * pivot, and why the ids are NOT collapsed through
+     * {@see \App\Models\Country::collapseWorldwide()}.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function syncTargetCountries(VerificationPromotionEmail $template, array $data): void
+    {
+        if ($template->default_country) {
+            $template->countries()->sync([]);
+
+            return;
+        }
+
+        if (! array_key_exists('country_ids', $data)) {
+            return;
+        }
+
+        $template->countries()->sync(array_values(array_unique(
+            array_map(static fn (mixed $id): int => (int) $id, (array) $data['country_ids']),
+        )));
+    }
+
+    /**
+     * "X" → "X (copy)" → "X (copy 2)".
+     *
+     * The same shape the schedules screen and the special-offer duplicate use,
+     * so a copy is recognisable wherever it appears. Capped so a name cannot
+     * grow past the column.
+     */
+    private function copyName(string $name): string
+    {
+        $base = trim($name) === '' ? 'Campaign' : trim($name);
+        $candidate = mb_substr($base . ' (copy)', 0, 120);
+        $suffix = 1;
+
+        while (VerificationPromotionEmail::query()->where('name', $candidate)->exists()) {
+            $suffix++;
+            $candidate = mb_substr($base . ' (copy ' . $suffix . ')', 0, 120);
+        }
+
+        return $candidate;
+    }
+
+    /** Everything the resource needs, in one place so no endpoint forgets a piece. */
+    private function loaded(VerificationPromotionEmail $template): VerificationPromotionEmail
+    {
+        return $template->load(['countries:id,name,slug,code,image_path', 'freeSpinsType:id,name']);
     }
 
     /** The global template + settings, created with defaults the first time. */

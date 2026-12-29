@@ -41,7 +41,20 @@ class NewsletterController extends Controller
         );
 
         $query = $this->filtered($request)
-            ->with('site')
+            /*
+             * `specialOffer` and `signupFreeSpinsType` carry only a title and a
+             * name each, so the list can print which offer a subscriber came
+             * from and which spins they were promised without a request per row.
+             *
+             * Two columns each, not the whole row: at 50k subscribers per site
+             * these are the eager loads most likely to become expensive, and
+             * nothing on the screen reads anything else off either relation.
+             */
+            ->with([
+                'site',
+                'specialOffer:id,title',
+                'signupFreeSpinsType:id,name',
+            ])
             ->when($trashed, fn ($q) => $q->orderByDesc('deleted_at'), fn ($q) => $q->latest())
             // Tiebreaker, and not optional: a bulk import writes hundreds of rows
             // with an identical created_at, and MySQL does not guarantee a stable
@@ -246,6 +259,11 @@ class NewsletterController extends Controller
         $query = Newsletter::query()
             ->when($siteId, fn ($q) => $q->where('site_id', $siteId))
             ->when($withSite, fn ($q) => $q->with('site'))
+            // Always eager-loaded, unlike the site above: the three signup-source
+            // columns are on every export, and EagerCursor is what makes with()
+            // survive a cursor at all — plain cursor() drops it and would run two
+            // queries per exported row.
+            ->with(['specialOffer:id,title', 'signupFreeSpinsType:id,name'])
             ->latest();
 
         $rows = EagerCursor::of($query)
@@ -272,6 +290,24 @@ class NewsletterController extends Controller
                 // reader can see the two disagree. Empty is the normal case.
                 Countries::name($n->declared_country_code) ?? '',
                 $n->city ?? '',
+                /*
+                 * WHERE ON THE SITE they subscribed, and what that page
+                 * promised — the three columns the whole targeting chain is
+                 * built on, so a spreadsheet can answer "who came from the
+                 * 100-spins offer" without a database client.
+                 *
+                 * The offer is named by its TITLE, not its id: a id in a
+                 * spreadsheet is a riddle. It is blank when the offer has since
+                 * been deleted, while the type beside it survives — that
+                 * asymmetry is deliberate and is explained on the migration.
+                 *
+                 * The free-spin columns are a SNAPSHOT: editing the offer
+                 * afterwards does not change them, so an old export and a new
+                 * one agree about the same subscriber.
+                 */
+                $n->source_path ?? '',
+                $n->specialOffer?->title ?? '',
+                $n->signupFreeSpinsType?->name ?? '',
                 // The device SUMMARY, not the whole profile: a spreadsheet cell
                 // holding twenty keys of JSON is not something anybody reads.
                 DeviceProfile::summary($n->signup_device),
@@ -282,7 +318,8 @@ class NewsletterController extends Controller
             [
                 ...($withSite ? ['Website'] : []),
                 'Email address', 'Created at', 'Verified at', 'IP address', 'IP source',
-                'Country', 'Declared country', 'City', 'Device',
+                'Country', 'Declared country', 'City',
+                'Signed up from', 'Special offer', 'Free spins type', 'Device',
             ],
             $rows,
         );

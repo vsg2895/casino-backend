@@ -65,6 +65,7 @@ use App\Http\Controllers\Api\Public\CategoryController as PublicCategoryControll
 use App\Http\Controllers\Api\Public\SitemapController as PublicSitemapController;
 use App\Http\Controllers\Api\Public\CountryController as PublicCountryController;
 use App\Http\Controllers\Api\Admin\BonusCategoryController as AdminBonusCategoryController;
+use App\Http\Controllers\Api\Admin\FreeSpinsTypeController as AdminFreeSpinsTypeController;
 use App\Http\Controllers\Api\Public\BonusController as PublicBonusController;
 use App\Http\Controllers\Api\Public\NewsController as PublicNewsController;
 use App\Http\Controllers\Api\Public\CmsPageController as PublicCmsPageController;
@@ -237,6 +238,29 @@ Route::prefix('v1')->group(function () {
         // deliberately no {site} segment. Sent by SendVerificationPromotionJob
         // once `newsletters.created_at + delay_minutes` has elapsed for a
         // verified subscriber.
+        /*
+         * THE LIST. This section held exactly one template until 2026-12-28 and
+         * was addressed without an id; it is a list now, so a campaign can be
+         * written per country and per free-spin type.
+         *
+         * Declared BEFORE the two singleton routes below, and before
+         * `verification-promotion/overrides` and friends, because `templates`
+         * is a literal segment that a wildcard would otherwise swallow.
+         *
+         * The singleton GET/PUT are KEPT and still work: they address the
+         * DEFAULT row (the oldest), which is what the preview, the test sender
+         * and the per-site override screens all want. See
+         * VerificationPromotionEmail::current().
+         */
+        Route::get('verification-promotion/templates', [VerificationPromotionEmailController::class, 'index']);
+        Route::post('verification-promotion/templates', [VerificationPromotionEmailController::class, 'store']);
+        Route::get('verification-promotion/templates/{verificationPromotionEmail}', [VerificationPromotionEmailController::class, 'showOne']);
+        Route::put('verification-promotion/templates/{verificationPromotionEmail}', [VerificationPromotionEmailController::class, 'updateOne']);
+        Route::delete('verification-promotion/templates/{verificationPromotionEmail}', [VerificationPromotionEmailController::class, 'destroy']);
+        Route::post('verification-promotion/templates/{verificationPromotionEmail}/duplicate', [VerificationPromotionEmailController::class, 'duplicate']);
+        Route::post('verification-promotion/templates/{verificationPromotionEmail}/activate', [VerificationPromotionEmailController::class, 'activate']);
+        Route::post('verification-promotion/templates/{verificationPromotionEmail}/pause', [VerificationPromotionEmailController::class, 'pause']);
+
         Route::get('verification-promotion', [VerificationPromotionEmailController::class, 'show']);
         Route::put('verification-promotion', [VerificationPromotionEmailController::class, 'update']);
         /*
@@ -403,6 +427,18 @@ Route::prefix('v1')->group(function () {
         // they sit at the top level rather than under a site.
         Route::apiResource('bonus-categories', AdminBonusCategoryController::class)
             ->parameters(['bonus-categories' => 'bonusCategory']);
+
+        /*
+         * Free spins types — the vocabulary a free-spin offer and a promotion
+         * template both speak. Global master data, like the categories above, so
+         * it sits at the top level rather than under a site.
+         *
+         * NO literal segment to declare ahead of the resource: there is no
+         * `count` endpoint here, because the screen lists a handful of rows and
+         * takes its total from the array it already has.
+         */
+        Route::apiResource('free-spins-types', AdminFreeSpinsTypeController::class)
+            ->parameters(['free-spins-types' => 'freeSpinsType']);
 
         Route::get('countries/continents', [AdminCountryController::class, 'continents']);
         Route::apiResource('countries', AdminCountryController::class)

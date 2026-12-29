@@ -53,6 +53,8 @@ class BonusTemplateSend extends Model
         'source_site_id',
         'anchor_at',
         'due_at',
+        'delay_days',
+        'send_key',
         'status',
         'provider_message_id',
         'error',
@@ -71,9 +73,10 @@ class BonusTemplateSend extends Model
     protected function casts(): array
     {
         return [
-            'anchor_at' => 'datetime',
-            'due_at'    => 'datetime',
-            'sent_at'   => 'datetime',
+            'anchor_at'  => 'datetime',
+            'due_at'     => 'datetime',
+            'delay_days' => 'integer',
+            'sent_at'    => 'datetime',
         ];
     }
 
@@ -93,6 +96,43 @@ class BonusTemplateSend extends Model
     public static function normalise(string $email): string
     {
         return mb_strtolower(trim($email));
+    }
+
+    /**
+     * THE IDEMPOTENCY KEY: one address, one delay, one email.
+     *
+     * Unique across the table, which is what makes the rule a constraint rather
+     * than a convention. The campaign is deliberately NOT part of it — that is
+     * the whole point. Several campaigns may compete for the same person at the
+     * same delay, and exactly one of them may reach them; a key carrying the
+     * campaign id would let a second one through the moment an operator paused
+     * the first and activated another at the same delay.
+     *
+     * `sha1` rather than the raw pair because the pair is up to 255 characters
+     * of address plus a number, and a unique index on that is both wide and
+     * awkward to compare case-insensitively. The hash is computed over the
+     * NORMALISED address, so it inherits the one definition of "the same
+     * person" that {@see normalise()} gives everything else here.
+     */
+    public static function sendKeyFor(string $email, int $delayDays): string
+    {
+        return sha1(self::normalise($email) . ':' . $delayDays);
+    }
+
+    /**
+     * Has this address already been mailed by this section at this delay?
+     *
+     * Reads `(email, delay_days)` rather than `send_key`, deliberately: rows
+     * backfilled by the idempotency migration carry a key only where they were
+     * the first row for their pair, so a duplicated piece of history has a NULL
+     * key and would otherwise read as "never mailed". The pair is always there.
+     */
+    public static function alreadySentAtDelay(string $email, int $delayDays): bool
+    {
+        return static::query()
+            ->where('email', self::normalise($email))
+            ->where('delay_days', $delayDays)
+            ->exists();
     }
 
     /**
@@ -342,6 +382,13 @@ class BonusTemplateSend extends Model
      * `exists()`: a check followed by an insert has a window between them, and
      * that window is exactly where two workers running the same minute both
      * decide they may send.
+     *
+     * TWO unique indexes can refuse the insert now, and both mean "already
+     * claimed" — `(bonus_template_id, email)`, this campaign's own claim, and
+     * `send_key`, the section's one-per-address-per-delay key. The caller must
+     * therefore not assume that losing the race means a row exists for THIS
+     * campaign: it may belong to a sibling campaign at the same delay, which is
+     * exactly the duplicate the key was added to stop.
      *
      * @param  array<string, mixed>  $attributes
      */

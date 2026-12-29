@@ -811,7 +811,22 @@ class SpecialOfferVisitTrackingTest extends TestCase
         $visit = SpecialOfferVisit::firstOrFail();
 
         $this->assertTrue($visit->ip_mismatch);
-        $this->assertTrue($visit->vpn_suspected);
+
+        /*
+         * AND THAT IS NOT, BY ITSELF, A VPN.
+         *
+         * `vpn_suspected` used to be `ip_mismatch || any flagged address`, and
+         * this assertion read `assertTrue`. Both halves were true on nearly
+         * every real visit — the visitor's address sits beside our own
+         * Cloudflare hop, which is two addresses in one family AND a hosting
+         * range — so the screen reported 95% of all traffic as VPN.
+         *
+         * It is now the verdict on the visitor's OWN address, and neither
+         * address here carries a provider flag (nothing has resolved them), so
+         * there is nothing to suspect. The mismatch is still recorded, still
+         * filterable and still shown; it is simply a different claim.
+         */
+        $this->assertFalse($visit->vpn_suspected);
     }
 
     public function test_one_address_per_family_is_not_a_mismatch(): void

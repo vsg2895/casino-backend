@@ -6,6 +6,8 @@ namespace App\Models;
 
 use App\Support\SchemaGuard;
 use App\Models\Contracts\SignupGeoLocatable;
+use App\Models\Contracts\StatesCountry;
+use App\Support\Countries;
 use Illuminate\Database\Eloquent\{Builder, SoftDeletes};
 use Illuminate\Database\Eloquent\Relations\{HasMany, BelongsTo};
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -19,7 +21,7 @@ use Laravel\Sanctum\HasApiTokens;
  * separate token lifetime. See the migration for why that separation is not
  * negotiable.
  */
-class ForumUser extends Authenticatable implements SignupGeoLocatable
+class ForumUser extends Authenticatable implements SignupGeoLocatable, StatesCountry
 {
     use HasApiTokens, SoftDeletes;
 
@@ -72,6 +74,19 @@ class ForumUser extends Authenticatable implements SignupGeoLocatable
         'email',
         'password',
         'avatar_path',
+        /*
+         * The country the member CHOSE, and the one column on this row about
+         * where they are that is mass-assignable — because it is the only one
+         * that was SUBMITTED. `registration_ip`, `registration_ip_source`,
+         * `registration_country_code`, `registration_country`,
+         * `registration_region`, `registration_city`,
+         * `registration_geo_resolved_at` and `registration_device` are all
+         * deliberately absent: those are observed, and a request must never be
+         * able to state them. Normalised by App\Support\Countries::normalise()
+         * before it reaches here, so what is stored is always a code this
+         * application recognises, upper-cased.
+         */
+        'declared_country_code',
     ];
 
     /** @var list<string> */
@@ -174,6 +189,34 @@ class ForumUser extends Authenticatable implements SignupGeoLocatable
         }
 
         return $slug;
+    }
+
+    /**
+     * {@see StatesCountry::selectedCountryCode()} — what the member chose.
+     *
+     * Normalised on the way IN by RegisterForumUserRequest, so this is a read
+     * rather than a repair. Put through normalise() all the same: rows written
+     * by the admin or by hand are not covered by that guarantee, and a
+     * lower-case code must not become a second country.
+     */
+    public function selectedCountryCode(): ?string
+    {
+        return Countries::normalise($this->declared_country_code);
+    }
+
+    /**
+     * {@see StatesCountry::detectedCountryCode()} — where the registration was.
+     *
+     * Returned WHATEVER `registration_ip_source` says, for the reason the
+     * newsletter's twin gives: an unattributable address is still the only
+     * measurement there is, and silently dropping it would move those members to
+     * the Default tier with nothing recording why. Every member who registered
+     * before `registration_ip_source` existed has NULL there, and all of them
+     * would be lost.
+     */
+    public function detectedCountryCode(): ?string
+    {
+        return Countries::normalise($this->registration_country_code);
     }
 
     public function site(): BelongsTo

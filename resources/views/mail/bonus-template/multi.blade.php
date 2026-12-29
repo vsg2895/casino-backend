@@ -132,10 +132,24 @@
                         </tr>
                     @endif
 
-                    {{-- Headline, CENTRED under the masthead. --}}
+                    {{-- Headline, LEFT, like everything else that is read.
+
+                         It was centred under the masthead until 2026-12-28, and
+                         the paragraph below it never was — so the eyebrow, the
+                         headline and the prose each began at a different x, the
+                         first two moving with their own width. Reported from a
+                         preview, where the eyebrow sat right of the headline and
+                         both sat left of the copy.
+
+                         `align="left"` is stated rather than left to the
+                         default: the wrapper cell three levels up carries
+                         `align="center"` to centre the CARD in the window, and
+                         `text-align` inherits — Chrome happens to reset it at
+                         the next cell, Outlook does not. Every copy cell in this
+                         file says what it means for that reason. --}}
                     @if ($block('eyebrow_text') || $block('heading'))
                         <tr>
-                            <td align="center" style="padding:26px 24px 0;">
+                            <td align="left" style="padding:26px 24px 0;">
                                 @if ($block('eyebrow_text'))
                                     <p style="margin:0 0 8px 0; font-size:13px; font-weight:bold; letter-spacing:0.5px; text-transform:uppercase; color:{{ $c['accent_color'] }};">{{ $b['eyebrow_text'] }}</p>
                                 @endif
@@ -152,7 +166,7 @@
                          read a word at a time. --}}
                     @if ($block('intro_text'))
                         <tr>
-                            <td style="padding:20px 24px 0;">
+                            <td align="left" style="padding:20px 24px 0;">
                                 <p style="margin:0; font-size:{{ $introSize }}px; line-height:1.65; color:{{ $c['text_color'] }};@if ($introBackground) background-color:{{ $introBackground }}; padding:14px 16px; border-radius:8px;@endif">{!! $b['intro_text'] !!}</p>
                             </td>
                         </tr>
@@ -272,7 +286,7 @@
                     {{-- Closing paragraph, under the list. --}}
                     @if ($block('secondary_text'))
                         <tr>
-                            <td style="padding:8px 24px 0; font-size:14px; line-height:1.65; color:{{ $c['secondary_text_color'] }};">
+                            <td align="left" style="padding:8px 24px 0; font-size:14px; line-height:1.65; color:{{ $c['secondary_text_color'] }};">
                                 {!! $b['secondary_text'] !!}
                             </td>
                         </tr>
@@ -280,7 +294,7 @@
 
                     @if ($block('disclaimer_text'))
                         <tr>
-                            <td style="padding:12px 24px 0; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
+                            <td align="left" style="padding:12px 24px 0; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
                                 {!! $b['disclaimer_text'] !!}
                             </td>
                         </tr>
@@ -293,7 +307,7 @@
                             <td style="padding:16px 24px 0;">
                                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-left:3px solid {{ $c['accent_color'] }};">
                                     <tr>
-                                        <td style="padding:10px 14px; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
+                                        <td align="left" style="padding:10px 14px; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
                                             {!! $b['responsible_notice_text'] !!}
                                         </td>
                                     </tr>

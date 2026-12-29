@@ -307,6 +307,340 @@ final class Countries
         return array_keys(self::NAMES);
     }
 
+    /**
+     * The continent each country belongs to, keyed by the SAME codes as
+     * {@see self::NAMES} and valued with the SAME slugs the `continents` table
+     * uses — `europe`, `america`, `africa`, `asia`, `australia-oceania`, plus
+     * `antarctica` for the five uninhabited territories that table has no row
+     * for.
+     *
+     * ── WHY THIS LIVES HERE AND NOT IN THE DATABASE ────────────────────────
+     *
+     * Email targeting asks one question of a subscriber's country: IS IT
+     * EUROPEAN. The obvious place to ask it is `countries.continent_id`, and
+     * that is the wrong place for two reasons.
+     *
+     * First, `countries` is a MARKETING LIST, not a reference list. It held 84
+     * of the world's countries when this was written, with most of Europe
+     * absent — Spain, France, Iceland and Albania among them — so a subscriber
+     * declaring Spain was not European as far as any query could tell.
+     * (CompleteEuropeCountrySeeder closes that gap for Europe; it does not
+     * change the fact that the list is editable and partial.)
+     *
+     * Second, and worse: that table is EDITED BY OPERATORS. Positions are
+     * reordered and rows are switched off from the admin as a matter of course.
+     * Deriving "is this person European" from it means that hiding Germany from
+     * a public country grid silently re-routes Germany's email to the Default
+     * tier — a content decision quietly changing who receives what. Reference
+     * data and editorial data must not be the same rows.
+     *
+     * So the authority on where a country IS sits beside the authority on what
+     * it is CALLED, which is this class, and the marketing grid stays free to
+     * be edited without consequence. The two are checked against each other by
+     * CountryContinentTest, which asserts every coded row of `countries` agrees
+     * with the map below — 83 of them did on 2026-12-28, the only exceptions
+     * being the two pseudo-rows (`europe` and `worldwide`), which are not
+     * countries.
+     *
+     * ── THE FOUR CODES THAT COULD GO EITHER WAY ────────────────────────────
+     *
+     * Turkey, Cyprus and Russia span two continents, and Kazakhstan,
+     * Azerbaijan, Armenia and Georgia are placed differently by different
+     * standards. Each is resolved the way the operator's own `countries` table
+     * already resolved it — TR, CY and RU in `europe`; AZ, KZ, AM and GE in
+     * `asia` — so the two never disagree about a country the operator has an
+     * opinion on.
+     *
+     * Grouped by UN M49 / CLDR territory containment otherwise. ICU is not read
+     * at runtime for exactly the reason {@see self::NAMES} is not: a container
+     * upgrade must not be able to move a country between continents under rows
+     * already targeted.
+     *
+     * @var array<string, string>
+     */
+    private const array CONTINENTS = [
+        'AD' => 'europe',
+        'AE' => 'asia',
+        'AF' => 'asia',
+        'AG' => 'america',
+        'AI' => 'america',
+        'AL' => 'europe',
+        'AM' => 'asia',
+        'AO' => 'africa',
+        'AQ' => 'antarctica',
+        'AR' => 'america',
+        'AS' => 'australia-oceania',
+        'AT' => 'europe',
+        'AU' => 'australia-oceania',
+        'AW' => 'america',
+        'AX' => 'europe',
+        'AZ' => 'asia',
+        'BA' => 'europe',
+        'BB' => 'america',
+        'BD' => 'asia',
+        'BE' => 'europe',
+        'BF' => 'africa',
+        'BG' => 'europe',
+        'BH' => 'asia',
+        'BI' => 'africa',
+        'BJ' => 'africa',
+        'BL' => 'america',
+        'BM' => 'america',
+        'BN' => 'asia',
+        'BO' => 'america',
+        'BQ' => 'america',
+        'BR' => 'america',
+        'BS' => 'america',
+        'BT' => 'asia',
+        'BV' => 'antarctica',
+        'BW' => 'africa',
+        'BY' => 'europe',
+        'BZ' => 'america',
+        'CA' => 'america',
+        'CC' => 'australia-oceania',
+        'CD' => 'africa',
+        'CF' => 'africa',
+        'CG' => 'africa',
+        'CH' => 'europe',
+        'CI' => 'africa',
+        'CK' => 'australia-oceania',
+        'CL' => 'america',
+        'CM' => 'africa',
+        'CN' => 'asia',
+        'CO' => 'america',
+        'CQ' => 'europe',
+        'CR' => 'america',
+        'CU' => 'america',
+        'CV' => 'africa',
+        'CW' => 'america',
+        'CX' => 'australia-oceania',
+        'CY' => 'europe',
+        'CZ' => 'europe',
+        'DE' => 'europe',
+        'DJ' => 'africa',
+        'DK' => 'europe',
+        'DM' => 'america',
+        'DO' => 'america',
+        'DZ' => 'africa',
+        'EC' => 'america',
+        'EE' => 'europe',
+        'EG' => 'africa',
+        'EH' => 'africa',
+        'ER' => 'africa',
+        'ES' => 'europe',
+        'ET' => 'africa',
+        'FI' => 'europe',
+        'FJ' => 'australia-oceania',
+        'FK' => 'america',
+        'FM' => 'australia-oceania',
+        'FO' => 'europe',
+        'FR' => 'europe',
+        'GA' => 'africa',
+        'GB' => 'europe',
+        'GD' => 'america',
+        'GE' => 'asia',
+        'GF' => 'america',
+        'GG' => 'europe',
+        'GH' => 'africa',
+        'GI' => 'europe',
+        'GL' => 'america',
+        'GM' => 'africa',
+        'GN' => 'africa',
+        'GP' => 'america',
+        'GQ' => 'africa',
+        'GR' => 'europe',
+        'GS' => 'antarctica',
+        'GT' => 'america',
+        'GU' => 'australia-oceania',
+        'GW' => 'africa',
+        'GY' => 'america',
+        'HK' => 'asia',
+        'HM' => 'antarctica',
+        'HN' => 'america',
+        'HR' => 'europe',
+        'HT' => 'america',
+        'HU' => 'europe',
+        'ID' => 'asia',
+        'IE' => 'europe',
+        'IL' => 'asia',
+        'IM' => 'europe',
+        'IN' => 'asia',
+        'IO' => 'africa',
+        'IQ' => 'asia',
+        'IR' => 'asia',
+        'IS' => 'europe',
+        'IT' => 'europe',
+        'JE' => 'europe',
+        'JM' => 'america',
+        'JO' => 'asia',
+        'JP' => 'asia',
+        'KE' => 'africa',
+        'KG' => 'asia',
+        'KH' => 'asia',
+        'KI' => 'australia-oceania',
+        'KM' => 'africa',
+        'KN' => 'america',
+        'KP' => 'asia',
+        'KR' => 'asia',
+        'KW' => 'asia',
+        'KY' => 'america',
+        'KZ' => 'asia',
+        'LA' => 'asia',
+        'LB' => 'asia',
+        'LC' => 'america',
+        'LI' => 'europe',
+        'LK' => 'asia',
+        'LR' => 'africa',
+        'LS' => 'africa',
+        'LT' => 'europe',
+        'LU' => 'europe',
+        'LV' => 'europe',
+        'LY' => 'africa',
+        'MA' => 'africa',
+        'MC' => 'europe',
+        'MD' => 'europe',
+        'ME' => 'europe',
+        'MF' => 'america',
+        'MG' => 'africa',
+        'MH' => 'australia-oceania',
+        'MK' => 'europe',
+        'ML' => 'africa',
+        'MM' => 'asia',
+        'MN' => 'asia',
+        'MO' => 'asia',
+        'MP' => 'australia-oceania',
+        'MQ' => 'america',
+        'MR' => 'africa',
+        'MS' => 'america',
+        'MT' => 'europe',
+        'MU' => 'africa',
+        'MV' => 'asia',
+        'MW' => 'africa',
+        'MX' => 'america',
+        'MY' => 'asia',
+        'MZ' => 'africa',
+        'NA' => 'africa',
+        'NC' => 'australia-oceania',
+        'NE' => 'africa',
+        'NF' => 'australia-oceania',
+        'NG' => 'africa',
+        'NI' => 'america',
+        'NL' => 'europe',
+        'NO' => 'europe',
+        'NP' => 'asia',
+        'NR' => 'australia-oceania',
+        'NU' => 'australia-oceania',
+        'NZ' => 'australia-oceania',
+        'OM' => 'asia',
+        'PA' => 'america',
+        'PE' => 'america',
+        'PF' => 'australia-oceania',
+        'PG' => 'australia-oceania',
+        'PH' => 'asia',
+        'PK' => 'asia',
+        'PL' => 'europe',
+        'PM' => 'america',
+        'PN' => 'australia-oceania',
+        'PR' => 'america',
+        'PS' => 'asia',
+        'PT' => 'europe',
+        'PW' => 'australia-oceania',
+        'PY' => 'america',
+        'QA' => 'asia',
+        'RE' => 'africa',
+        'RO' => 'europe',
+        'RS' => 'europe',
+        'RU' => 'europe',
+        'RW' => 'africa',
+        'SA' => 'asia',
+        'SB' => 'australia-oceania',
+        'SC' => 'africa',
+        'SD' => 'africa',
+        'SE' => 'europe',
+        'SG' => 'asia',
+        'SH' => 'africa',
+        'SI' => 'europe',
+        'SJ' => 'europe',
+        'SK' => 'europe',
+        'SL' => 'africa',
+        'SM' => 'europe',
+        'SN' => 'africa',
+        'SO' => 'africa',
+        'SR' => 'america',
+        'SS' => 'africa',
+        'ST' => 'africa',
+        'SV' => 'america',
+        'SX' => 'america',
+        'SY' => 'asia',
+        'SZ' => 'africa',
+        'TC' => 'america',
+        'TD' => 'africa',
+        'TF' => 'antarctica',
+        'TG' => 'africa',
+        'TH' => 'asia',
+        'TJ' => 'asia',
+        'TK' => 'australia-oceania',
+        'TL' => 'asia',
+        'TM' => 'asia',
+        'TN' => 'africa',
+        'TO' => 'australia-oceania',
+        'TR' => 'europe',
+        'TT' => 'america',
+        'TV' => 'australia-oceania',
+        'TW' => 'asia',
+        'TZ' => 'africa',
+        'UA' => 'europe',
+        'UG' => 'africa',
+        'UM' => 'australia-oceania',
+        'US' => 'america',
+        'UY' => 'america',
+        'UZ' => 'asia',
+        'VA' => 'europe',
+        'VC' => 'america',
+        'VE' => 'america',
+        'VG' => 'america',
+        'VI' => 'america',
+        'VN' => 'asia',
+        'VU' => 'australia-oceania',
+        'WF' => 'australia-oceania',
+        'WS' => 'australia-oceania',
+        'XK' => 'europe',
+        'YE' => 'asia',
+        'YT' => 'africa',
+        'ZA' => 'africa',
+        'ZM' => 'africa',
+        'ZW' => 'africa',
+    ];
+
+    /** The continent slug Europe is filed under, and the only tier that asks. */
+    public const string CONTINENT_EUROPE = 'europe';
+
+    /**
+     * The continent slug for a code, or null for anything unrecognised.
+     *
+     * Normalised through {@see self::normalise()}, so a stored value, a
+     * `cf-ipcountry` header and something typed into a form all answer the
+     * same.
+     */
+    public static function continentOf(?string $code): ?string
+    {
+        $key = self::normalise($code);
+
+        return $key === null ? null : (self::CONTINENTS[$key] ?? null);
+    }
+
+    /**
+     * Whether this country is in Europe.
+     *
+     * The ONE definition behind the selector's Europe tier. An unknown or
+     * unstated country is NOT European — it falls to the Default tier, which is
+     * what "unknown country goes directly to C" means.
+     */
+    public static function isEuropean(?string $code): bool
+    {
+        return self::continentOf($code) === self::CONTINENT_EUROPE;
+    }
+
     /** Code => name, for a dropdown or an export legend. */
     public static function all(): array
     {

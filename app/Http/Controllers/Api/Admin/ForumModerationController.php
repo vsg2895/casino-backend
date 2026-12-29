@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Support\Countries;
 use App\Support\DeviceProfile;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ModerateForumPostsRequest;
@@ -393,6 +394,21 @@ class ForumModerationController extends Controller
                 'registration_ip_source' => $m->registration_ip_source,
                 'registration_country_code' => $m->registration_country_code,
                 'registration_country' => $m->registration_country,
+                /*
+                 * The country the member CHOSE, beside the one above that was
+                 * MEASURED. Two cells, never one: the first is a claim and the
+                 * second is an observation, and the interesting case is when
+                 * they disagree — an address in Frankfurt and a member who says
+                 * Austria is either a traveller or a VPN, and collapsing the two
+                 * loses both readings.
+                 *
+                 * NULL is the normal case: the field is optional on the form and
+                 * every member who registered before it existed has none. The
+                 * name is DERIVED from the code rather than stored, so a country
+                 * that is renamed is renamed on every row at once.
+                 */
+                'declared_country_code' => $m->declared_country_code,
+                'declared_country' => Countries::name($m->declared_country_code),
                 'registration_region' => $m->registration_region,
                 'registration_city' => $m->registration_city,
                 /*
@@ -490,6 +506,10 @@ class ForumModerationController extends Controller
             $m->registration_ip_source ?? '',
             $m->registration_country ?? $m->registration_country_code ?? '',
             $m->registration_city ?? '',
+            // The chosen country as its own column, for the reason the screen
+            // gives it its own cell. A spreadsheet that merged the claim into
+            // the measurement would be unanswerable about which it held.
+            Countries::name($m->declared_country_code) ?? '',
             // The device SUMMARY, not the whole profile: a spreadsheet cell
             // holding twenty keys of JSON is not something anybody reads.
             DeviceProfile::summary($m->registration_device),
@@ -501,7 +521,7 @@ class ForumModerationController extends Controller
             'Confirmed at (UTC)', 'Registered at (UTC)', 'Last seen at (UTC)',
             'Posts accepted', 'Posts written',
             'Banned until (UTC)', 'Ban reason', 'Site',
-            'Registration IP', 'IP source', 'Country', 'City', 'Device',
+            'Registration IP', 'IP source', 'Country', 'City', 'Selected country', 'Device',
         ];
 
         return $format === self::EXPORT_XLSX

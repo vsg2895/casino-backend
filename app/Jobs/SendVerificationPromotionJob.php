@@ -19,35 +19,49 @@ use Illuminate\Support\Facades\{Cache, Log};
 use Throwable;
 
 /**
- * Sends the ONE global post-verification promotion to a single subscriber.
+ * Sends ONE post-verification promotion to ONE subscriber.
  *
  * One job per subscriber rather than a batch (as {@see SendPromotionBatchJob}
  * does): these trickle in a few at a time as people verify, so there is no batch
  * to amortise, and per-subscriber jobs keep one bad address from touching
  * anyone else.
  *
- * ONCE-EVER DELIVERY, PER SUBSCRIBER. The guard is a conditional UPDATE on
- * `newsletters.verification_promotion_sent_at` — atomic in InnoDB, so exactly
- * one caller can ever observe one affected row for a given subscriber. Every
- * duplication route collapses onto it: an overlapping cron, a re-queued job, a
- * queue retry, several workers, repeated clicks on the verify link. It is a
- * database-level guarantee, not an application-level check.
+ * WHICH promotion is decided by the sweep, not here — the section holds a list
+ * of campaigns now and {@see \App\Services\Promotions\TemplateSelector} picks
+ * one by country tier and free-spin targeting. This job is told the id and
+ * re-reads the campaign at send time, so a pause or a rewrite while it sat in
+ * the queue is honoured.
  *
- * ONCE-EVER DELIVERY, PER ADDRESS. The claim above cannot see across audiences:
- * the same person can also hold a registered account, which is a different row
- * in a different table with a claim column of its own. Two further guards close
- * that, and both are shared with {@see SendRegistrationPromotionJob} so the two
- * sides cannot disagree:
+ * ── ONCE-ONLY DELIVERY: THE KEY, NOT THE COLUMN ────────────────────────────
  *
- *   - {@see VerificationPromotionSend::alreadySentTo()} — has this ADDRESS
- *     already been mailed this template, by either flow, at this site;
- *   - a lock on the address, held across that check, the send and the history
- *     write, so two jobs starting at the same instant cannot both pass a check
- *     that only becomes true once one of them finishes.
+ * `(address, delay)` is unique on `verification_promotion_sends`, and the row
+ * is written BEFORE the message leaves. Winning that insert is the right to
+ * send. Every duplication route collapses onto it: an overlapping cron, a
+ * re-queued job, a queue retry, several workers, repeated clicks on the verify
+ * link, and the same address arriving as both a subscriber and a registered
+ * member. It is a database-level guarantee, not an application-level check.
  *
- * The claim is RELEASED if the send fails, so a transient SendGrid outage does
- * not permanently consume the subscriber's one chance; the next sweep picks them
- * up again. The failure is recorded in the promotion history either way, and the
+ * The guard used to be a conditional UPDATE on
+ * `newsletters.verification_promotion_sent_at`, which was exactly as atomic and
+ * could say exactly one thing: "this person has had the promotion". That was
+ * the whole rule while the section held one template. It cannot express a list
+ * of campaigns at different delays, where one person may legitimately receive
+ * the 1-hour one and the 3-day one — so the column became a record of the first
+ * send rather than the gate, and is still stamped for everything that reads it.
+ *
+ * TWO MORE GUARDS, both shared with {@see SendRegistrationPromotionJob} so the
+ * two sides cannot disagree:
+ *
+ *   - {@see VerificationPromotionSend::alreadySentForTemplate()} — has THIS
+ *     campaign already mailed this address, at any delay? The key cannot see
+ *     that, and without it raising a campaign's delay would re-mail everybody
+ *     it has already reached;
+ *   - a lock on the address, held across the claim, the send and the history
+ *     write.
+ *
+ * The KEY is released if the send fails, so a transient SendGrid outage does
+ * not permanently consume the subscriber's chance; the next sweep picks them up
+ * again. The failure is kept as a row and shown on the history screen, and the
  * subscriber is never marked as successfully sent.
  *
  * Transport comes from the feature's own saved provider via
@@ -126,19 +140,72 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
      */
     public int $uniqueFor = 1800;
 
+    /**
+     * Keyed on the subscriber AND the delay.
+     *
+     * The delay is there because the section now holds a list of campaigns and
+     * one subscriber may legitimately be due at two of them — an hour after
+     * verifying and again three days later. Keyed on the subscriber alone, the
+     * second of those two jobs would be silently dropped as a duplicate of the
+     * first and the drip would never arrive.
+     *
+     * It is NOT keyed on the campaign: several campaigns share a delay and
+     * exactly one of them may reach a person, so two jobs for two siblings and
+     * one subscriber are precisely the duplicate this is here to prevent.
+     */
     public function uniqueId(): string
     {
-        return 'verification-promotion:' . $this->newsletterId;
+        return 'verification-promotion:' . $this->newsletterId . ':' . ($this->delayMinutes ?? 'any');
     }
 
-    public function __construct(public readonly int $newsletterId)
-    {
+    public function __construct(
+        public readonly int $newsletterId,
+        /**
+         * WHICH campaign the sweep chose. Nullable, falling back to
+         * {@see VerificationPromotionEmail::current()}, so a job queued by the
+         * previous single-template sweep — one still sitting in Redis across the
+         * deploy — still runs and still sends the right thing.
+         */
+        public readonly ?int $templateId = null,
+        /** The delay group, i.e. the second half of the idempotency key. */
+        public readonly ?int $delayMinutes = null,
+    ) {
         $this->onQueue(self::ON_QUEUE);
+    }
+
+    /**
+     * The campaign this job is for, or null when it has been deleted.
+     *
+     * Re-read at send time rather than carried in the payload: the operator may
+     * have paused or rewritten it while the job sat in the queue, and the copy
+     * that goes out has to be the current one.
+     */
+    private function template(): ?VerificationPromotionEmail
+    {
+        if ($this->templateId === null) {
+            return VerificationPromotionEmail::current();
+        }
+
+        return VerificationPromotionEmail::query()
+            ->with('countries:id,slug,code')
+            ->find($this->templateId);
+    }
+
+    /** The delay this send belongs to: the sweep's, else the campaign's own. */
+    private function delay(VerificationPromotionEmail $config): int
+    {
+        return max(0, $this->delayMinutes ?? (int) $config->delay_minutes);
     }
 
     public function handle(PostVerificationPromotionEmailService $promotions, PromotionMailerFactory $mailers): void
     {
-        $config = VerificationPromotionEmail::current();
+        $config = $this->template();
+
+        if ($config === null) {
+            $this->skipped('the campaign was deleted after this job was queued');
+
+            return;
+        }
 
         // EVERY gate below logs WHY it stopped.
         //
@@ -184,9 +251,27 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        if ($newsletter->verification_promotion_sent_at !== null) {
+        /*
+         * HAS THIS CAMPAIGN ALREADY MAILED THIS ADDRESS?
+         *
+         * This replaced `verification_promotion_sent_at IS NOT NULL`, and the
+         * replacement is not a loosening. That column is one timestamp per
+         * person: it could say "this person has had the promotion", which was
+         * the whole rule while the section held one template, and it cannot say
+         * WHICH of several campaigns at several delays has gone out. Read as the
+         * gate it would silently kill every drip after the first.
+         *
+         * The send table answers both questions, and this is the one the
+         * idempotency key cannot: raising a campaign's delay moves everybody it
+         * has already reached into a group they hold no key in. The key itself —
+         * one address, one delay — is enforced by the claim below.
+         *
+         * The column is still STAMPED on a successful send, for the diagnosis
+         * funnel and the admin screens that read it.
+         */
+        if (VerificationPromotionSend::alreadySentForTemplate((string) $newsletter->email, (int) $config->id)) {
             // The normal outcome of a retry, and of two sweeps overlapping.
-            $this->skipped('the promotion was already claimed for this subscriber', $newsletter->email);
+            $this->skipped('this campaign has already mailed this address', $newsletter->email);
 
             return;
         }
@@ -194,7 +279,7 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
         if ($this->delayNotElapsed($newsletter, $config)) {
             $this->skipped(sprintf(
                 'the %d-minute delay has not elapsed (verified_at %s)',
-                (int) $config->delay_minutes,
+                $this->delay($config),
                 $newsletter->verified_at?->toDateTimeString() ?? 'null',
             ), $newsletter->email);
 
@@ -259,48 +344,25 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
         PromotionMailerFactory $mailers,
     ): bool {
         /*
-         * THE CROSS-AUDIENCE GATE.
+         * ── THE CROSS-AUDIENCE GATE IS NOW THE CLAIM ─────────────────────────
          *
-         * One person, one promotion. The same human can reach this template by
-         * two completely separate routes — subscribing to the newsletter, and
-         * registering an account — and the two are different rows in different
-         * tables whose claim columns know nothing about each other. Without
-         * this check, somebody who registered, verified and was mailed, and who
-         * then subscribed and verified, would be mailed the identical email a
-         * second time.
+         * One person, one promotion per delay. The same human can reach this
+         * campaign by two completely separate routes — subscribing to the
+         * newsletter and registering an account — and those are rows in two
+         * tables that know nothing about each other.
          *
-         * `verification_promotion_sends` is the only place the two audiences
-         * meet, and the address is the only identity they share. The sibling
-         * job {@see SendRegistrationPromotionJob} has applied exactly this gate
-         * since it was written; this side was missing it, which made the
-         * duplicate one-directional — blocked when the newsletter came first,
-         * not when the registration did.
+         * This used to be a READ (`alreadySentTo`) placed here, which could only
+         * see sends that had already finished: two jobs starting at the same
+         * instant both looked, both saw nothing, and both sent. The lock around
+         * this closure was what closed that window.
          *
-         * Placed AFTER the opt-out check and BEFORE the transport resolve, so
-         * it sits in the same position as the sibling's and the two read alike.
+         * It is now the unique `send_key` taken below — one address, one delay,
+         * whichever audience gets there first — so the guarantee is the
+         * database's rather than the lock's. The sweep also merges an address
+         * that is on both lists into ONE recipient before dispatching, so the
+         * two jobs are no longer queued as a pair in the first place. The lock
+         * stays as the belt to that pair of braces.
          */
-        if (VerificationPromotionSend::alreadySentTo((int) $newsletter->site_id, (string) $newsletter->email)) {
-            $this->skipped('this address already received the promotion through the registration flow', $newsletter->email);
-
-            /*
-             * Claimed anyway, WITHOUT sending.
-             *
-             * The sweep selects on `verification_promotion_sent_at IS NULL`, so
-             * leaving the claim open would re-queue this subscriber every
-             * single minute, for ever, for a decision that can never come out
-             * differently — the send record it is reading is immutable. Taking
-             * the claim retires them from the sweep.
-             *
-             * The claim column means "this subscriber's one send has been
-             * accounted for", not "we mailed them" — the history tables are
-             * what record a send, and neither gets a row here, so the admin
-             * history shows exactly one email for this address. Same reasoning,
-             * same behaviour, as the sibling job.
-             */
-            $this->claim($newsletter);
-
-            return true;
-        }
 
         // Resolve the transport BEFORE claiming. A missing/disabled credential
         // must not burn the subscriber's single claim — log it and leave them
@@ -333,8 +395,38 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
             return true;
         }
 
-        // ── The claim. Exactly one caller wins. ──────────────────────────────
-        if (! $this->claim($newsletter)) {
+        /*
+         * ── THE CLAIM. Exactly one caller wins. ──────────────────────────────
+         *
+         * A row with `status = queued` and the unique `(address, delay)` key,
+         * written BEFORE the message leaves. Losing the insert means somebody
+         * else holds this address at this delay — another worker, an
+         * overlapping sweep, the member job for the same person, or this job's
+         * own earlier attempt — and there is nothing left to do.
+         *
+         * Taken AFTER the transport resolve and the rate slot, which is where
+         * the old claim sat for the same reason: a missing credential or a full
+         * send window must cost nothing, so that the next sweep can offer this
+         * subscriber again once an admin has fixed the setting.
+         */
+        $delay = $this->delay($config);
+
+        $send = VerificationPromotionSend::claim([
+            'site_id'       => $newsletter->site_id,
+            'template_id'   => $config->id,
+            'newsletter_id' => $newsletter->id,
+            // Explicit, even though it is the column default: the sibling job
+            // writes the other value, and a reader of either should not have to
+            // know which default applies.
+            'source'        => VerificationPromotionSend::SOURCE_NEWSLETTER,
+            'delay_minutes' => $delay,
+            'send_key'      => VerificationPromotionSend::sendKeyFor((string) $newsletter->email, $delay),
+            'email'         => $newsletter->email,
+        ]);
+
+        if ($send === null) {
+            $this->skipped('another job already holds this address at this delay', $newsletter->email);
+
             return true;
         }
 
@@ -355,28 +447,52 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
                 $newsletter->full_name,
             );
 
-            $sent = $resolved->mailer->to($newsletter->email)->send($mailable);
+            $resolved->mailer->to($newsletter->email)->send($mailable);
         } catch (Throwable $e) {
-            // Hand the claim back so a later sweep can retry, and record the
-            // failure. Deliberately NOT marked as sent.
-            $this->releaseClaim($newsletter);
-            $this->record($newsletter, PromotionEmailHistory::STATUS_FAILED, $e->getMessage());
+            /*
+             * Mark the attempt failed, WHICH RELEASES THE KEY.
+             *
+             * This section's long-standing behaviour: a transient SendGrid
+             * outage must not consume somebody's one send, so the address stays
+             * eligible and the next sweep offers it again. The row is kept and
+             * shown as a failure on the history screen, and the claim column is
+             * deliberately NOT stamped.
+             *
+             * The opposite of the bonus stream, where a failed row keeps its
+             * claim and the operator decides. Both are recorded, in both places.
+             */
+            $send->markFailed($e->getMessage());
+            $this->history($newsletter, PromotionEmailHistory::STATUS_FAILED, $e->getMessage());
 
             Log::warning('Post-verification promotion send failed', [
                 'newsletter_id' => $newsletter->id,
                 'email'         => $newsletter->email,
+                'template_id'   => $config->id,
+                'delay'         => $delay,
+                'status'        => PromotionEmailHistory::STATUS_FAILED,
                 'error'         => $e->getMessage(),
             ]);
 
-            // Rethrow so the queue's own retry gets a turn; the claim is already
+            // Rethrow so the queue's own retry gets a turn; the key is already
             // released, so the retry re-runs every precondition cleanly.
             throw $e;
         }
 
+        $send->markSent();
+        $this->stampClaimColumn($newsletter);
+
         // Names the credential this actually went out with, so "is production
         // using the right SendGrid key?" is answerable from the log. Carries a
         // prefix and a fingerprint, never key material — see MailCredential.
-        $this->record($newsletter, PromotionEmailHistory::STATUS_SUCCESS);
+        $this->history($newsletter, PromotionEmailHistory::STATUS_SUCCESS);
+
+        Log::info('Post-verification promotion sent', [
+            'newsletter_id' => $newsletter->id,
+            'email'         => $newsletter->email,
+            'template_id'   => $config->id,
+            'delay'         => $delay,
+            'status'        => PromotionEmailHistory::STATUS_SUCCESS,
+        ]);
 
         return true;
     }
@@ -440,36 +556,40 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
             return true;
         }
 
+        // The EFFECTIVE delay — the sweep's group when it named one, the
+        // campaign's own otherwise. Reading the column directly would let a
+        // delay raised while this job sat in the queue silently move the line
+        // the sweep had already judged this person against.
         $eligibleAt = Carbon::parse($newsletter->verified_at)
-            ->addMinutes(max(0, (int) $config->delay_minutes));
+            ->addMinutes($this->delay($config));
 
         return $eligibleAt->isFuture();
     }
 
     /**
-     * Atomically take ownership of this subscriber's single send.
+     * Stamp `newsletters.verification_promotion_sent_at` — a RECORD now, not a
+     * claim.
      *
-     * The `whereNull` in the UPDATE is the whole guarantee: InnoDB serialises
-     * the row write, so of any number of concurrent callers exactly one sees an
-     * affected-row count of 1.
+     * It was the claim, and it is kept because a lot reads it: the diagnosis
+     * command's funnel, the admin's subscriber screens, and operators who have
+     * learned what it means. What it can no longer be is the gate — one
+     * timestamp cannot say which of several campaigns at several delays has
+     * gone out, and read as the gate it would kill every drip after the first.
+     * {@see \App\Models\VerificationPromotionSend} is the gate.
+     *
+     * Written only on a SUCCESSFUL send, and only when still empty, so it keeps
+     * meaning "when this subscriber first received a promotion from this
+     * section". Best-effort: the mail has already gone out, so a failure here
+     * is logged and never fails the job, which would re-send.
      */
-    private function claim(Newsletter $newsletter): bool
-    {
-        $claimed = Newsletter::whereKey($newsletter->id)
-            ->whereNull('verification_promotion_sent_at')
-            ->update(['verification_promotion_sent_at' => Carbon::now()]);
-
-        return $claimed === 1;
-    }
-
-    /** Give the claim back after a failed send so the subscriber stays eligible. */
-    private function releaseClaim(Newsletter $newsletter): void
+    private function stampClaimColumn(Newsletter $newsletter): void
     {
         try {
             Newsletter::whereKey($newsletter->id)
-                ->update(['verification_promotion_sent_at' => null]);
+                ->whereNull('verification_promotion_sent_at')
+                ->update(['verification_promotion_sent_at' => Carbon::now()]);
         } catch (Throwable $e) {
-            Log::warning('Could not release post-verification promotion claim', [
+            Log::warning('Could not stamp post-verification promotion timestamp', [
                 'newsletter_id' => $newsletter->id,
                 'error'         => $e->getMessage(),
             ]);
@@ -477,13 +597,22 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
     }
 
     /**
-     * Append the outcome to the shared promotion history so this feature's sends
-     * appear in the existing admin history view alongside campaign sends.
+     * Append the outcome to the SHARED promotion history, so this feature's
+     * sends appear in the existing admin history view alongside campaign sends.
+     *
+     * One write now, where there used to be two. The second one created this
+     * stream's own row in `verification_promotion_sends`, and that row is
+     * written earlier — it is the claim, taken before the message leaves, and
+     * resolved to sent or failed by the caller. Writing it again here would be
+     * a second row for one send.
+     *
+     * The shared table is still load-bearing: the 24-hour dedup reads it, so a
+     * campaign and this stream cannot both reach an address on the same day.
      *
      * Best-effort: the mail has already gone out, so a history write failure is
      * logged but never fails the job (which would re-send).
      */
-    private function record(Newsletter $newsletter, string $status, ?string $error = null): void
+    private function history(Newsletter $newsletter, string $status, ?string $error = null): void
     {
         try {
             PromotionEmailHistory::recordAttempts(
@@ -492,36 +621,9 @@ class SendVerificationPromotionJob implements ShouldBeUnique, ShouldQueue
                 $error === null ? [] : [$newsletter->email => $error],
                 // Labelled, so the shared dedup still sees this send while the
                 // admin's Promotion tab does not: this stream has its own tab,
-                // fed by the row written below.
+                // fed by the claim row.
                 PromotionEmailHistory::STREAM_POST_VERIFICATION,
             );
-
-            /*
-             * And this stream's OWN log, which is what the admin's history
-             * screen reads.
-             *
-             * Both writes, not one. The shared table above is load-bearing —
-             * the 24-hour dedup reads it, so a campaign and this stream cannot
-             * both reach an address on the same day — but it has no stream
-             * column and its unique key merges two streams that land on one
-             * address on one day. It therefore cannot answer "what did the
-             * post-verification stream send", which is the question this row
-             * exists for.
-             */
-            VerificationPromotionSend::create([
-                'site_id'       => $newsletter->site_id,
-                'newsletter_id' => $newsletter->id,
-                // Explicit, even though it is the column default: the sibling
-                // job for registered members writes the other value, and a
-                // reader of either should not have to know which default applies.
-                'source'        => VerificationPromotionSend::SOURCE_NEWSLETTER,
-                'email'         => $newsletter->email,
-                'status'        => $status === PromotionEmailHistory::STATUS_SUCCESS
-                    ? VerificationPromotionSend::STATUS_SUCCESS
-                    : VerificationPromotionSend::STATUS_FAILED,
-                'error'         => $error === null ? null : mb_strimwidth($error, 0, 500, '…'),
-                'sent_at'       => Carbon::now(),
-            ]);
         } catch (Throwable $e) {
             Log::warning('Post-verification promotion history write failed', [
                 'newsletter_id' => $newsletter->id,

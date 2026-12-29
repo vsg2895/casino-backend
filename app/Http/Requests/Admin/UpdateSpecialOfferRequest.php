@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Admin;
 
+use App\Http\Requests\Admin\Concerns\ValidatesFreeSpinOffer;
 use App\Models\SpecialOffer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 class UpdateSpecialOfferRequest extends FormRequest
 {
+    use ValidatesFreeSpinOffer;
+
     public function authorize(): bool
     {
         return true;
@@ -98,6 +101,10 @@ class UpdateSpecialOfferRequest extends FormRequest
             'terms_url'            => ['nullable', 'string', 'max:500', 'regex:#^https?://#'],
             'canonical_url' => ['nullable', 'string', 'max:500', 'regex:#^https?://#'],
             'noindex'       => ['sometimes', 'boolean'],
+            // "Is Free Spin Offer" and the type it demands. Only meaningful in
+            // the Special Offers category; the trait clears the pair everywhere
+            // else before these rules run.
+            ...$this->freeSpinRules(),
         ];
     }
 
@@ -110,6 +117,15 @@ class UpdateSpecialOfferRequest extends FormRequest
      */
     protected function prepareForValidation(): void
     {
+        /*
+         * The offer being edited is passed in, because an update may omit
+         * `bonus_category_id` or `is_free_spin_offer` and then the effective
+         * value is the one already on the row. Without it, a partial save from
+         * another screen would read as "uncategorised, box unticked" and wipe a
+         * free-spin type nobody touched.
+         */
+        $this->normaliseFreeSpinInput($this->offerBeingEdited());
+
         // An all-whitespace internal name is no name: NULL, so the admin's
         // "name, else title" fallback stays a single check.
         if ($this->has('name')) {
@@ -127,12 +143,45 @@ class UpdateSpecialOfferRequest extends FormRequest
         $this->merge(['slug' => $slug === '' ? null : $slug]);
     }
 
+    /**
+     * The offer this request is editing, or null if the route carries none.
+     *
+     * Read from the ROUTE rather than re-queried: Laravel has already resolved
+     * the binding by the time prepareForValidation() runs, so this is the same
+     * instance the controller will act on and costs no query.
+     *
+     * BOTH SPELLINGS ARE TRIED, and that is not belt-and-braces — the two
+     * genuinely differ in this application. `Route::apiResource('special-offers')`
+     * names its parameter `special_offer` (Laravel's own snake_case default),
+     * while the bespoke routes declared beside it — `/duplicate`,
+     * `/site-contents` — were written by hand as `{specialOffer}`. Checking only
+     * the camelCase one returned null on every PUT, so every update read as
+     * "uncategorised, box unticked" and silently cleared the free-spin pair.
+     * Found by test_a_partial_update_does_not_wipe_the_pair on 2026-12-28.
+     *
+     * The null branch covers a request constructed outside routing, which the
+     * test suite does.
+     */
+    private function offerBeingEdited(): ?SpecialOffer
+    {
+        foreach (['special_offer', 'specialOffer'] as $parameter) {
+            $offer = $this->route($parameter);
+
+            if ($offer instanceof SpecialOffer) {
+                return $offer;
+            }
+        }
+
+        return null;
+    }
+
     /** @return array<string, string> */
     public function messages(): array
     {
         return [
             'slug.unique' => 'Another offer already uses that link. Pick a different one.',
             'slug.regex'  => 'A link may only contain lowercase letters, numbers, hyphens and underscores.',
+            ...$this->freeSpinMessages(),
         ];
     }
 }

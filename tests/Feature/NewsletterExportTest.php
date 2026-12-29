@@ -89,15 +89,19 @@ class NewsletterExportTest extends TestCase
 
         $this->assertNotNull($row);
 
-        // Email, created, verified, then the FIVE origin columns and the
-        // device — and every one of those is empty too, which is the honest
-        // answer for a subscriber nothing was observed about and who stated
-        // nothing. A dash or an "unknown" in any of them would be a word in a
-        // column a spreadsheet filters on. `Declared country` is among them:
-        // the field is optional, so empty is its ordinary value, not a gap.
+        // Email, created, verified, then the FIVE origin columns, the THREE
+        // signup-source columns and the device — and every one of those is
+        // empty too, which is the honest answer for a subscriber nothing was
+        // observed about, who stated nothing and whose page we were never told.
+        // A dash or an "unknown" in any of them would be a word in a column a
+        // spreadsheet filters on. `Declared country` is among them: the field is
+        // optional, so empty is its ordinary value, not a gap. So are
+        // `Signed up from`, `Special offer` and `Free spins type`, added on
+        // 2026-12-28 — a subscription carrying no page is completely normal (an
+        // old cached page, JavaScript off, a direct API call).
         $cells = str_getcsv($row);
-        $this->assertCount(9, $cells);
-        $this->assertSame(['', '', '', '', '', '', ''], array_slice($cells, 2));
+        $this->assertCount(12, $cells);
+        $this->assertSame(array_fill(0, 10, ''), array_slice($cells, 2));
     }
 
     /**

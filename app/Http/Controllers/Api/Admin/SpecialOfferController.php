@@ -53,7 +53,7 @@ class SpecialOfferController extends Controller
          *    whole screen's cost once the catalogue is a few hundred offers.
          */
         return SpecialOfferResource::collection(
-            $this->filtered($request)->with([self::SITE_COLUMNS, 'bonusCategory'])->latest()->get()
+            $this->filtered($request)->with([self::SITE_COLUMNS, 'bonusCategory', 'freeSpinsType'])->latest()->get()
         );
     }
 
@@ -93,12 +93,12 @@ class SpecialOfferController extends Controller
 
         $this->revalidate($offer);
 
-        return new SpecialOfferResource($offer->load(['casino.sites', 'bonusCategory']));
+        return new SpecialOfferResource($offer->load(['casino.sites', 'bonusCategory', 'freeSpinsType']));
     }
 
     public function show(SpecialOffer $specialOffer): SpecialOfferResource
     {
-        return new SpecialOfferResource($specialOffer->load(['casino.sites', 'bonusCategory']));
+        return new SpecialOfferResource($specialOffer->load(['casino.sites', 'bonusCategory', 'freeSpinsType']));
     }
 
     public function update(
@@ -135,7 +135,7 @@ class SpecialOfferController extends Controller
 
         $this->revalidate($specialOffer, $previousSiteIds, [$previousSlug]);
 
-        return new SpecialOfferResource($specialOffer->fresh(['casino.sites', 'bonusCategory']));
+        return new SpecialOfferResource($specialOffer->fresh(['casino.sites', 'bonusCategory', 'freeSpinsType']));
     }
 
     public function destroy(SpecialOffer $specialOffer): JsonResponse
@@ -173,7 +173,7 @@ class SpecialOfferController extends Controller
 
         $this->revalidate($copy);
 
-        return new SpecialOfferResource($copy->load(['casino.sites', 'bonusCategory']));
+        return new SpecialOfferResource($copy->load(['casino.sites', 'bonusCategory', 'freeSpinsType']));
     }
 
     /**

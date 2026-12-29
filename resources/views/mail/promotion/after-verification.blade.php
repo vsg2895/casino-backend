@@ -117,10 +117,20 @@
                 {{-- Body TOP — heading + intro come before the banner so the email
                      reads with images off. --}}
                 {{-- Section guards include every block inside them, or hiding the
-                     only populated one would still emit an empty padded row. --}}
+                     only populated one would still emit an empty padded row.
+
+                     `align="left"` is stated on every cell holding PROSE, here
+                     and below. The wrapper cell above carries `align="center"`
+                     to centre the card in the window and `text-align` inherits —
+                     Chrome happens to reset it at the next cell, Outlook does
+                     not. Without it the eyebrow, the headline and the paragraphs
+                     each begin at a different x, the shorter lines moving in,
+                     which is what was reported on the bonus email's multi
+                     layout on 2026-12-28. The footer below is centred on
+                     purpose and says so the same way. --}}
                 @if ($show('eyebrow_text') || $show('heading') || ! empty($greeting) || $show('intro_text'))
                     <tr>
-                        <td style="padding:32px 32px 20px; font-family:{{ $face }};">
+                        <td align="left" style="padding:32px 32px 20px; font-family:{{ $face }};">
                             @if ($show('eyebrow_text'))
                                 <p style="margin:0 0 8px 0; font-size:14px; color:{{ $accent }}; font-weight:bold; text-transform:uppercase; letter-spacing:0.5px;">{{ $t['eyebrow_text'] }}</p>
                             @endif
@@ -276,7 +286,7 @@
                 {{-- Body BOTTOM — reassurance + fine print, after the offer. --}}
                 @if ($show('secondary_text') || $show('disclaimer_text'))
                     <tr>
-                        <td style="padding:8px 32px 24px; font-family:{{ $face }};">
+                        <td align="left" style="padding:8px 32px 24px; font-family:{{ $face }};">
                             @if ($show('secondary_text'))
                                 <p style="margin:0; font-size:16px; color:{{ $secondaryColor }}; line-height:1.6;">{!! $t['secondary_text'] !!}</p>
                             @endif
@@ -293,7 +303,7 @@
                         <td style="padding:0 32px 24px 32px;">
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="{{ $block }} background-color:{{ $canvas }}; border-radius:6px;">
                                 <tr>
-                                    <td style="padding:16px 20px;">
+                                    <td align="left" style="padding:16px 20px;">
                                         <p style="margin:0; font-size:12px; color:{{ $mutedColor }}; line-height:1.6;">{!! $t['responsible_notice_text'] !!}</p>
                                     </td>
                                 </tr>

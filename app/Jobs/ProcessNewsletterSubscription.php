@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Models\{Site, Newsletter, Unsubscribe};
+use App\Models\{Site, Newsletter, SpecialOffer, Unsubscribe};
+use App\Support\SignupSource;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -92,6 +93,17 @@ class ProcessNewsletterSubscription implements ShouldQueue
          * deploys unserialises without it instead of failing.
          */
         public readonly ?string $declaredCountryCode = null,
+        /*
+         * The page they subscribed from, exactly as the client stated it — a
+         * path, an absolute URL, or null. Normalised and parsed in handle();
+         * App\Support\SignupSource is the one place that decides what a stored
+         * path looks like and which offer, if any, it names.
+         *
+         * NOTHING about free spins is a constructor argument, and that is the
+         * design: the only thing a client may state is where it was. What a
+         * visitor was PROMISED is read off the offer by this job.
+         */
+        public readonly ?string $sourcePath = null,
     ) {
         $this->onQueue(self::ON_QUEUE);
     }
@@ -148,6 +160,8 @@ class ProcessNewsletterSubscription implements ShouldQueue
             $newsletter->declared_country_code = $this->declaredCountryCode;
             $newsletter->save();
         }
+
+        $this->recordSource($newsletter);
 
         $resubscribed = $newsletter->trashed();
         if ($resubscribed) {
@@ -222,6 +236,90 @@ class ProcessNewsletterSubscription implements ShouldQueue
      * Only ever written, never cleared: a re-subscribe with validation switched
      * off should not erase the verdict from when it was on.
      */
+    /**
+     * Record WHICH PAGE this subscription came from, and what that page promised.
+     *
+     * ── THE SNAPSHOT IS TAKEN HERE, FROM THE OFFER, NEVER FROM THE REQUEST ──
+     *
+     * The client states a path. This method parses the offer slug out of it,
+     * LOADS the offer and copies its free-spin data onto the subscriber. So a
+     * tampered body cannot claim 100 free spins, and editing the offer next
+     * month cannot retroactively change what a past subscriber was promised —
+     * which is the whole point of storing a copy rather than a join.
+     *
+     * ── WHAT A REPEAT SUBSCRIPTION DOES ────────────────────────────────────
+     *
+     * A fresh opt-in is a fresh attribution, exactly as it is a fresh
+     * observation for {@see Newsletter::recordSignupOrigin()} and
+     * {@see Newsletter::recordSignupDevice()}: somebody subscribing again from
+     * a different offer's page is telling us what they are interested in NOW,
+     * and filing them under last year's offer would be worse.
+     *
+     * But a subscription carrying NO page learns nothing, and silently clears
+     * nothing. A visitor who subscribed from an offer page in March and again
+     * from the footer in June keeps the March attribution — "we were not told
+     * this time" is not evidence that the earlier answer was wrong. Same rule
+     * recordSignupDevice() follows, for the same reason.
+     *
+     * A page that is not an offer page — the home page, a casino review — DOES
+     * update the path (it is a fact about this subscription) and CLEARS the
+     * offer snapshot, because this time we were told where they were and it was
+     * not an offer. That is a real answer, not an absence.
+     *
+     * ── DOUBLE OPT-IN ──────────────────────────────────────────────────────
+     *
+     * Nothing in the verify flow touches these columns, so attribution survives
+     * confirmation by construction — the row is the same row.
+     */
+    private function recordSource(Newsletter $newsletter): void
+    {
+        $path = SignupSource::normalisePath($this->sourcePath);
+
+        if ($path === null) {
+            // Nothing was stated. Keep whatever is on file — see the docblock.
+            return;
+        }
+
+        $slug = SignupSource::offerSlug($path);
+
+        /*
+         * The offer, with only the three columns this needs.
+         *
+         * withTrashed() is deliberately NOT used: a deleted offer is not on the
+         * page any more, so a path naming one describes a page that no longer
+         * exists and there is nothing honest to snapshot from it. The path is
+         * still recorded.
+         *
+         * No `active` or expiry check either, and that is the other half of the
+         * same argument: if the visitor was on that page and it showed them an
+         * offer, what it promised is what they were promised. Whether the
+         * operator has since paused it is a later fact.
+         */
+        $offer = $slug === null
+            ? null
+            : SpecialOffer::query()
+                ->where('slug', $slug)
+                ->first(['id', 'is_free_spin_offer', 'free_spins_type_id']);
+
+        $snapshot = $offer !== null && $offer->givesKnownFreeSpins();
+
+        /*
+         * forceFill, because none of these is mass-assignable and must not be:
+         * three of the four are DERIVED, and the one that is submitted
+         * (`source_path`) is only stored after SignupSource has decided its
+         * shape. A request must not be able to write any of them directly.
+         */
+        $newsletter->forceFill([
+            'source_path'               => $path,
+            'special_offer_id'          => $offer?->id,
+            'signup_is_free_spin_offer' => $snapshot,
+            // Both halves together, or neither. A type without the flag is a
+            // leftover and a flag without a type matches every free-spin
+            // template instead of one — see SpecialOffer::givesKnownFreeSpins().
+            'signup_free_spins_type_id' => $snapshot ? $offer->free_spins_type_id : null,
+        ])->save();
+    }
+
     private function stampValidation(Newsletter $newsletter): void
     {
         if ($this->validationVerdict === null) {

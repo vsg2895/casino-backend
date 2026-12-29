@@ -121,7 +121,7 @@
                          any image has loaded. --}}
                     @if ($block('eyebrow_text') || $block('heading') || $block('intro_text'))
                         <tr>
-                            <td style="padding:28px 24px 16px;">
+                            <td align="left" style="padding:28px 24px 16px;">
                                 @if ($block('eyebrow_text'))
                                     <p style="margin:0 0 8px 0; font-size:13px; font-weight:bold; letter-spacing:0.5px; text-transform:uppercase; color:{{ $c['accent_color'] }};">{{ $b['eyebrow_text'] }}</p>
                                 @endif
@@ -259,7 +259,7 @@
                          than in front of it. --}}
                     @if ($block('secondary_text'))
                         <tr>
-                            <td style="padding:20px 24px 8px; font-size:14px; line-height:1.65; color:{{ $c['secondary_text_color'] }};">
+                            <td align="left" style="padding:20px 24px 8px; font-size:14px; line-height:1.65; color:{{ $c['secondary_text_color'] }};">
                                 {!! $b['secondary_text'] !!}
                             </td>
                         </tr>
@@ -268,7 +268,7 @@
                     {{-- Fine print about the offer itself. --}}
                     @if ($block('disclaimer_text'))
                         <tr>
-                            <td style="padding:12px 24px 0; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
+                            <td align="left" style="padding:12px 24px 0; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
                                 {!! $b['disclaimer_text'] !!}
                             </td>
                         </tr>
@@ -281,7 +281,7 @@
                             <td style="padding:16px 24px 0;">
                                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-left:3px solid {{ $c['accent_color'] }};">
                                     <tr>
-                                        <td style="padding:10px 14px; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
+                                        <td align="left" style="padding:10px 14px; font-size:12px; line-height:1.6; color:{{ $c['muted_text_color'] }};">
                                             {!! $b['responsible_notice_text'] !!}
                                         </td>
                                     </tr>

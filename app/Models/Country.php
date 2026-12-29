@@ -35,6 +35,19 @@ class Country extends Model
      */
     public const string WORLDWIDE_SLUG = 'worldwide';
 
+    /**
+     * The pseudo-country meaning "anywhere in Europe".
+     *
+     * The second of the two rows in this table that are not places. On the
+     * public grid it is a Europe-wide card; in promotion targeting it is a TIER
+     * — a template naming it reaches every European subscriber that no
+     * country-specific template claims first.
+     *
+     * The slug is the identity, as with the wildcard above: slugs never change
+     * here and the name is the operator's to edit.
+     */
+    public const string EUROPE_SLUG = 'europe';
+
     protected $fillable = [
         'continent_id',
         'name',

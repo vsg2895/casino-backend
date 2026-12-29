@@ -75,7 +75,12 @@ class BonusTemplateController extends Controller
                 // badge re-takes a snapshot per row, and a snapshot reads the
                 // description and both images as well as the name and the bonus.
                 // A narrow select made every campaign look stale for ever.
-                'casino', 'casino.sites:id', 'recipientSites:id'])
+                'casino', 'casino.sites:id', 'recipientSites:id',
+                // Targeting, for the resource: the countries this campaign
+                // names and the free-spin type it is aimed at. Narrow selects
+                // are safe here — unlike the casino above, nothing re-derives
+                // anything from these; the screen prints a name and a flag.
+                'countries:id,name,slug,code,image_path', 'freeSpinsType:id,name'])
             ->withCount(['sentSends', 'failedSends', 'queuedSends'])
             ->when($request->filled('search'), function ($query) use ($request): void {
                 $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], trim((string) $request->query('search')));
@@ -153,6 +158,7 @@ class BonusTemplateController extends Controller
             $template->save();
 
             $this->syncRecipientSites($template, $data);
+            $this->syncTargetCountries($template, $data);
 
             return $template;
         });
@@ -222,6 +228,7 @@ class BonusTemplateController extends Controller
             $bonusTemplate->save();
 
             $this->syncRecipientSites($bonusTemplate, $data);
+            $this->syncTargetCountries($bonusTemplate, $data);
         });
 
         return response()->json(['data' => new BonusTemplateResource($this->loaded($bonusTemplate->refresh()))]);
@@ -272,6 +279,20 @@ class BonusTemplateController extends Controller
             if ($ids !== []) {
                 $copy->recipientSites()->sync($ids);
             }
+
+            /*
+             * The TARGETING pivot, for the same reason and with the same
+             * consequence: `replicate()` copies columns, not relations, so a
+             * copy of a country-targeted campaign would arrive with
+             * `default_country = 0` and NO countries — the one state the
+             * validator exists to refuse, and a campaign that can never reach
+             * anybody while looking perfectly configured.
+             *
+             * Synced unconditionally rather than behind a non-empty check: a
+             * Default-country original has no countries, and syncing an empty
+             * list to a brand-new copy is a no-op.
+             */
+            $copy->countries()->sync($bonusTemplate->countries()->pluck('countries.id')->all());
 
             return $copy;
         });
@@ -593,6 +614,16 @@ class BonusTemplateController extends Controller
             'recipient_scope',
             'delay_days',
             'include_existing',
+            /*
+             * TARGETING. The countries themselves are not here — they are a
+             * pivot, synced by syncTargetCountries() — but the four columns
+             * beside them are, or a campaign's targeting would validate and
+             * then never be stored.
+             */
+            'default_country',
+            'for_free_spin_offer',
+            'all_free_spins_types',
+            'free_spins_type_id',
         ]));
 
         /*
@@ -640,6 +671,46 @@ class BonusTemplateController extends Controller
         )));
     }
 
+    /**
+     * The countries this campaign is aimed at, and ONLY when it is not the
+     * default one.
+     *
+     * The exact mirror of {@see self::syncRecipientSites()} above, and for the
+     * same reason: switching Default country ON clears the pivot, because
+     * leaving a stale selection behind would make a later switch back silently
+     * reuse a list the operator last saw weeks ago — and, worse here, would
+     * leave the row in the one state the validator exists to refuse (default
+     * AND countries), reachable by a sequence of individually valid saves.
+     *
+     * Absent on an update means "leave the stored list alone", so a partial
+     * save that never mentions countries cannot empty them.
+     *
+     * The ids are NOT collapsed through {@see \App\Models\Country::collapseWorldwide()}.
+     * That helper reduces `[Germany, Worldwide]` to `[Worldwide]` for a casino,
+     * where the two are redundant. For a TEMPLATE they are not: Germans match
+     * at the exact tier and everybody else at the wildcard tier, which is
+     * strictly more expressive than either alone, and collapsing would demote
+     * Germans to the wildcard tier and could hand them to a different campaign.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function syncTargetCountries(BonusTemplate $template, array $data): void
+    {
+        if ($template->default_country) {
+            $template->countries()->sync([]);
+
+            return;
+        }
+
+        if (! array_key_exists('country_ids', $data)) {
+            return;
+        }
+
+        $template->countries()->sync(array_values(array_unique(
+            array_map(static fn (mixed $id): int => (int) $id, (array) $data['country_ids']),
+        )));
+    }
+
     /** The casino, restricted to the selectable set so nothing slips past. */
     private function casinoFor(mixed $casinoId): ?Casino
     {
@@ -676,7 +747,12 @@ class BonusTemplateController extends Controller
                 // badge re-takes a snapshot per row, and a snapshot reads the
                 // description and both images as well as the name and the bonus.
                 // A narrow select made every campaign look stale for ever.
-                'casino', 'casino.sites:id', 'recipientSites:id'])
+                'casino', 'casino.sites:id', 'recipientSites:id',
+                // Targeting, for the resource: the countries this campaign
+                // names and the free-spin type it is aimed at. Narrow selects
+                // are safe here — unlike the casino above, nothing re-derives
+                // anything from these; the screen prints a name and a flag.
+                'countries:id,name,slug,code,image_path', 'freeSpinsType:id,name'])
             ->loadCount(['sentSends', 'failedSends', 'queuedSends']);
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Admin;
 
+use App\Http\Requests\Concerns\ValidatesPromotionTargeting;
 use App\Models\EmailSchedule;
 use App\Models\VerificationPromotionEmail;
 use Illuminate\Foundation\Http\FormRequest;
@@ -20,6 +21,11 @@ use Illuminate\Validation\Validator;
  */
 class UpdateVerificationPromotionEmailRequest extends FormRequest
 {
+    // The country and free-spin targeting, identical to the one bonus templates
+    // use — one selector reads both sections, so both must produce the same
+    // shapes.
+    use ValidatesPromotionTargeting;
+
     public function authorize(): bool
     {
         // Route is already behind auth:sanctum.
@@ -144,12 +150,77 @@ class UpdateVerificationPromotionEmailRequest extends FormRequest
             'provider'        => ['required', 'string', Rule::in(VerificationPromotionEmail::PROVIDERS)],
             'sendgrid_key_id' => ['nullable', 'integer', 'exists:sendgrid_keys,id'],
             'mailgun_key_id'  => ['nullable', 'integer', 'exists:mailgun_keys,id'],
+
+            /*
+             * WHAT A LIST NEEDS. This table held one row until 2026-12-28.
+             *
+             * `name` is `sometimes` rather than required: the singleton screen
+             * still PUTs the whole template without one, and the migration gave
+             * the existing row the name "Default". Requiring it would 422 a save
+             * from a screen that has no such field.
+             *
+             * `activated_at` is deliberately NOT here. It is the backfill line,
+             * stamped by the controller when a campaign is switched on — a
+             * request that could set it could decide who counts as already past
+             * the delay.
+             */
+            'name'             => ['sometimes', 'string', 'max:120'],
+            'include_existing' => ['sometimes', 'boolean'],
+
+            // Countries and free spins — see the trait.
+            ...$this->targetingRules(),
+        ];
+    }
+
+    /**
+     * Clear the free-spin fields when the feature is switched off.
+     *
+     * {@see ValidatesPromotionTargeting::normaliseTargetingInput()} for why only
+     * that one direction is cleaned and the country pair is not.
+     */
+    protected function prepareForValidation(): void
+    {
+        $this->normaliseTargetingInput();
+    }
+
+    /**
+     * The targeting already stored on the campaign being edited.
+     *
+     * What makes a partial save judgeable: an absent field means "leave the
+     * stored value alone", so the cross-field checks have to see the stored
+     * value rather than reading the absence as a false.
+     *
+     * The route may carry no template at all — this request also serves the
+     * PREVIEW endpoint and the singleton PUT, neither of which addresses a row.
+     * Then the create defaults apply, which is the right reading: a preview of
+     * an unsaved template is a Default-country one unless it says otherwise.
+     *
+     * @return array<string, mixed>
+     */
+    protected function storedTargeting(): array
+    {
+        $template = $this->route('verificationPromotionEmail');
+
+        if (! $template instanceof VerificationPromotionEmail) {
+            return $this->targetingCreateDefaults();
+        }
+
+        return [
+            'default_country'      => (bool) $template->default_country,
+            'country_ids'          => $template->targetedCountryIds(),
+            'for_free_spin_offer'  => (bool) $template->for_free_spin_offer,
+            'all_free_spins_types' => (bool) $template->all_free_spins_types,
+            'free_spins_type_id'   => $template->free_spins_type_id,
         ];
     }
 
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
+            // The two exclusive pairs — Default country XOR a country list, and
+            // one free-spin type XOR all of them.
+            $this->validateTargeting($validator, $this->storedTargeting());
+
             $provider = (string) $this->input('provider');
 
             // Which stored credential (if any) this provider needs. SMTP and

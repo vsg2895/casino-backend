@@ -13,6 +13,7 @@ use App\Models\Newsletter;
 use App\Models\Site;
 use App\Models\VerificationPromotionEmail;
 use App\Models\VerificationPromotionSend;
+use App\Services\Promotions\VerificationRecipientFinder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -161,9 +162,19 @@ class PromotionAfterVerificationDeduplicationTest extends TestCase
 
     public function test_the_blocked_side_is_retired_from_the_sweep(): void
     {
-        // Skipping without claiming would leave the sweep re-queueing this
-        // subscriber every minute, for ever, for a decision that can never come
-        // out differently.
+        /*
+         * Leaving the blocked side eligible would re-queue this subscriber
+         * every minute, for ever, for a decision that can never come out
+         * differently.
+         *
+         * WHAT RETIRES THEM CHANGED, and this test now asserts the thing itself
+         * rather than the mechanism. It used to be a claim stamped on the
+         * subscriber row without sending; it is now the member's own send row,
+         * which carries the same address and the same delay, and which the
+         * sweep's exclusion reads. The subscriber is retired because the
+         * ADDRESS has been mailed at this delay — a stronger statement than the
+         * old one, and the one the brief actually makes.
+         */
         Mail::fake();
 
         $member = $this->member();
@@ -172,9 +183,22 @@ class PromotionAfterVerificationDeduplicationTest extends TestCase
         SendRegistrationPromotionJob::dispatchSync($member->id);
         SendVerificationPromotionJob::dispatchSync($newsletter->id);
 
-        $this->assertNotNull(
-            $newsletter->refresh()->verification_promotion_sent_at,
-            'the blocked subscriber is claimed so the sweep stops reconsidering them',
+        $delay = max(0, (int) VerificationPromotionEmail::current()->delay_minutes);
+
+        $this->assertTrue(
+            VerificationPromotionSend::alreadySentAtDelay(self::SHARED, $delay),
+            'the address counts as mailed at this delay',
+        );
+
+        $due = app(VerificationRecipientFinder::class)->dueForDelay($delay, 50);
+
+        $this->assertSame(
+            [],
+            array_values(array_filter(
+                $due,
+                static fn ($recipient): bool => $recipient->person->email === self::SHARED,
+            )),
+            'the sweep no longer offers this address at this delay',
         );
     }
 

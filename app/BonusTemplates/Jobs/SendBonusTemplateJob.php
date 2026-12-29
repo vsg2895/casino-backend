@@ -109,10 +109,25 @@ class SendBonusTemplateJob implements ShouldBeUnique, ShouldQueue
      */
     public int $uniqueFor = 1800;
 
-    /** Keyed exactly as the `bonus_template_sends` unique index is. */
+    /**
+     * Keyed on (ADDRESS, DELAY) — the same pair the unique index is keyed on.
+     *
+     * Not on the campaign, and the difference matters: several campaigns share
+     * a delay and exactly one of them may reach a person, so two jobs for two
+     * sibling campaigns and one address are the duplicate this whole phase is
+     * about. Keyed per campaign they would both be queued and the loser would
+     * discover it only when its claim was refused; keyed per delay the second
+     * one is never dispatched at all.
+     *
+     * Falls back to the campaign for a job queued before `delayDays` existed —
+     * one still sitting in Redis across the deploy — so nothing in flight
+     * changes shape.
+     */
     public function uniqueId(): string
     {
-        return 'bonus-template:' . $this->templateId . ':' . sha1(mb_strtolower(trim($this->email)));
+        $scope = $this->delayDays === null ? 'template:' . $this->templateId : 'delay:' . $this->delayDays;
+
+        return 'bonus-template:' . $scope . ':' . sha1(mb_strtolower(trim($this->email)));
     }
 
     public function __construct(
@@ -122,6 +137,12 @@ class SendBonusTemplateJob implements ShouldBeUnique, ShouldQueue
         public readonly string $email,
         public readonly int $sourceSiteId,
         public readonly ?string $anchorAt,
+        /**
+         * The delay this send belongs to — the second half of the idempotency
+         * key. Nullable, and read off the campaign when absent, so a job queued
+         * by the previous version of the sweep still runs correctly.
+         */
+        public readonly ?int $delayDays = null,
     ) {
         $this->onQueue(self::ON_QUEUE);
     }
@@ -168,6 +189,8 @@ class SendBonusTemplateJob implements ShouldBeUnique, ShouldQueue
         }
 
         // ── 2. The claim. ───────────────────────────────────────────────────
+        $delay = $this->delayDays ?? max(BonusTemplate::MIN_DELAY_DAYS, (int) $template->delay_days);
+
         $send = BonusTemplateSend::claim([
             'bonus_template_id' => $template->id,
             'recipient_type'    => $this->recipientType,
@@ -177,11 +200,25 @@ class SendBonusTemplateJob implements ShouldBeUnique, ShouldQueue
             'source_site_id'    => $this->sourceSiteId,
             'anchor_at'         => $this->anchorAt,
             'due_at'            => $this->anchorAt === null ? null : $template->dueAtFor(Carbon::parse($this->anchorAt)),
+            'delay_days'        => $delay,
+            // The one-per-address-per-delay key. Unique across the table, so
+            // whichever sibling campaign gets here first is the only one that
+            // ever sends at this delay.
+            'send_key'          => BonusTemplateSend::sendKeyFor($email, $delay),
         ]);
 
         if ($send === null) {
-            // Somebody already holds this address for this template. It may be
-            // this job's own earlier attempt, so look at what state it is in.
+            /*
+             * Somebody already holds this address. TWO indexes can say so and
+             * they mean different things:
+             *
+             *   this campaign already has a row — possibly this job's own
+             *   earlier attempt, so look at what state it is in and finish it;
+             *
+             *   a SIBLING campaign at this delay has one — the person has
+             *   already had their one email for this point in their life cycle,
+             *   and there is nothing here to finish.
+             */
             $send = BonusTemplateSend::query()
                 ->where('bonus_template_id', $template->id)
                 ->where('email', $email)
@@ -189,6 +226,15 @@ class SendBonusTemplateJob implements ShouldBeUnique, ShouldQueue
 
             if ($send === null || $send->status === BonusTemplateSend::STATUS_SENT) {
                 // Already delivered — never twice.
+                Log::debug('Bonus template send skipped', [
+                    'bonus_template_id' => $template->id,
+                    'email'             => $email,
+                    'delay'             => $delay,
+                    'reason'            => $send === null
+                        ? 'another campaign at this delay has already mailed this address'
+                        : 'this campaign has already mailed this address',
+                ]);
+
                 return;
             }
         }
@@ -314,6 +360,16 @@ class SendBonusTemplateJob implements ShouldBeUnique, ShouldQueue
             $resolved->mailer->to($email)->send($mailable);
 
             $send->markSent();
+
+            // The other end of the sweep's decision line: that one says which
+            // campaign was chosen and why, this one says it actually arrived.
+            // One address, two lines, the same keys.
+            Log::info('Bonus template sent', [
+                'bonus_template_id' => $template->id,
+                'email'             => $email,
+                'delay'             => $send->delay_days,
+                'status'            => BonusTemplateSend::STATUS_SENT,
+            ]);
         } catch (Throwable $e) {
             $send->markFailed($e->getMessage());
 

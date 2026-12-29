@@ -79,6 +79,35 @@ class SubscribeNewsletterRequest extends FormRequest
             'country_code' => ['nullable', 'string', Rule::in(Countries::codes())],
 
             /*
+             * WHICH PAGE the visitor subscribed from.
+             *
+             * The form is mounted from `layout.tsx` on every site, so it is on
+             * every page and knows nothing about which — the path is all it can
+             * say, and it is all that is asked for. The backend parses
+             * `/special-offers/{slug}` out of it, LOADS that offer and derives
+             * the free-spin snapshot itself; a client never states what somebody
+             * was promised, and there is deliberately no field here through
+             * which it could.
+             *
+             * Loosely validated on purpose: a string with a sane cap, and
+             * App\Support\SignupSource is the one place that decides its shape
+             * — it strips the origin, the query and the fragment, collapses
+             * slashes and truncates. A stricter rule here would be a second
+             * definition to keep in step, and the stricter of the two would
+             * start 422-ing real signups over a URL shape nobody anticipated.
+             *
+             * `nullable`, and a subscription with none is completely normal: an
+             * old cached page, a client with JavaScript off, or a direct API
+             * call all simply send nothing.
+             *
+             * 2048, not 255: the column is 255 and the normaliser truncates to
+             * it, but what ARRIVES can be a full URL with a long query string,
+             * and refusing that would lose the path over the tracking parameters
+             * that are about to be thrown away.
+             */
+            'source_path' => ['nullable', 'string', 'max:2048'],
+
+            /*
              * WHAT the visitor's browser is, collected by the page and posted
              * with the form. Everything in it is optional and nothing in it is
              * ever required: a client with JavaScript off, an old cached page

@@ -128,6 +128,56 @@ class BonusTemplateResource extends JsonResource
                 fn (): array => $this->recipientSites->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all(),
             ),
 
+            /*
+             * TARGETING — which countries and which free spins.
+             *
+             * `default_country` and `country_ids` are mutually exclusive by
+             * validation, and the ids are sent even when empty so the editor can
+             * tell "the default campaign" from "a country campaign whose list
+             * failed to load".
+             *
+             * `countries` carries the whole rows the panel renders — name, flag
+             * and code — so the editor need not hold its own copy of the grid to
+             * print a selection. The two pseudo-rows (`europe`, `worldwide`) are
+             * ordinary members of it; each is a TIER of its own in the selector,
+             * so a campaign for Germany still beats a Worldwide one for a German.
+             */
+            'default_country' => (bool) $this->default_country,
+            'country_ids'     => $this->whenLoaded(
+                'countries',
+                fn (): array => $this->countries->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all(),
+            ),
+            'countries' => $this->whenLoaded(
+                'countries',
+                fn (): array => $this->countries->map(static fn ($c): array => [
+                    'id'         => (int) $c->id,
+                    'name'       => $c->name,
+                    'slug'       => $c->slug,
+                    'code'       => $c->code,
+                    'image_path' => $c->image_path,
+                ])->all(),
+            ),
+            'for_free_spin_offer'  => (bool) $this->for_free_spin_offer,
+            'all_free_spins_types' => (bool) $this->all_free_spins_types,
+            'free_spins_type_id'   => $this->free_spins_type_id === null ? null : (int) $this->free_spins_type_id,
+            // The NAME too, so a list row can say what it is aimed at without
+            // holding its own copy of the types table.
+            'free_spins_type'      => $this->whenLoaded('freeSpinsType', fn () => $this->freeSpinsType?->name),
+
+            /*
+             * ANOTHER campaign aimed at exactly the same people, by name, or
+             * null.
+             *
+             * Not an error — both campaigns are valid and the selector is
+             * deterministic. What it warns about is that one of the two
+             * SILENTLY NEVER SENDS: the tie is broken by lowest id, and nothing
+             * else on the screen would reveal it.
+             *
+             * Computed per row. The lists here are a handful of campaigns, and
+             * the alternative — a map threaded through the controller — could
+             * go stale between the listing and the save.
+             */
+            'overlaps_with' => $this->overlappingCampaignName(),
             'delay_days'       => (int) $this->delay_days,
             'include_existing' => (bool) $this->include_existing,
 
