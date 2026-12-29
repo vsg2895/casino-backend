@@ -128,27 +128,20 @@ class SpecialOfferVisitTrackingTest extends TestCase
         $this->assertTrue($offer->fresh()->isSpecialOffer());
     }
 
-    /*
-     * THE OPPOSITE OF WHAT THIS TEST USED TO ASSERT, and deliberately so.
-     *
-     * Until 2026-12-29 the recorder refused any offer outside the Special
-     * Offers category and answered 204. But every offer — whatever its bonus
-     * type — has a page at `/special-offers/{slug}` carrying the same Claim
-     * button, so the gate was not describing a different kind of page. It was
-     * throwing away most of the traffic to the same kind of page: 83% of the
-     * catalogue it was measured against. See SpecialOfferVisitRecorder.
-     */
-    public function test_offer_in_another_bonus_category_is_tracked_too(): void
+    public function test_offer_in_another_category_is_not_tracked(): void
     {
+        /*
+         * THE SCREEN'S SCOPE, confirmed by the owner on 2026-12-29 after the
+         * gate was briefly removed: this report is about the Special Offers,
+         * so a Free Spins or Cashback page's traffic is not recorded here.
+         *
+         * 204 and no row — the visitor is never shown an error for it.
+         */
         $offer = $this->offer('free-spins');
 
-        $this->track($this->payload($offer))->assertStatus(201);
+        $this->track($this->payload($offer))->assertNoContent();
 
-        $this->assertDatabaseCount('special_offer_visits', 1);
-
-        // The model's own rule is UNCHANGED — it still says this is not a
-        // special offer, and the public listing still uses it to decide what
-        // appears on the Special Offers page. Only the tracker stopped asking.
+        $this->assertDatabaseCount('special_offer_visits', 0);
         $this->assertFalse($offer->fresh()->isSpecialOffer());
     }
 
@@ -198,19 +191,142 @@ class SpecialOfferVisitTrackingTest extends TestCase
     }
 
     /*
-     * THE WHOLE POINT OF THE 2026-12-29 CHANGE, end to end: a Free Spins offer
-     * renders the same page with the same Claim button, so its press has to
-     * count. Before the recorder's offer gate was removed there was no visit
-     * row to attach this to and the press was discarded silently.
+     * A Free Spins page records no visit (the gate above), so there is nothing
+     * for a press there to attach to and the endpoint must say so quietly
+     * rather than inventing a row. Pinned, because the alternative — creating
+     * a visit on a press — would silently re-open the scope the gate closes.
      */
-    public function test_a_claim_press_on_a_free_spins_offer_is_counted(): void
+    public function test_a_claim_press_on_an_untracked_offer_writes_nothing(): void
     {
         $payload = $this->payload($this->offer('free-spins'));
 
-        $this->track($payload)->assertStatus(201);
+        $this->track($payload)->assertNoContent();
         $this->claim($payload['visit_uuid'])->assertNoContent();
 
-        $this->assertSame(1, SpecialOfferVisit::firstOrFail()->claim_clicks);
+        $this->assertDatabaseCount('special_offer_visits', 0);
+    }
+
+    // ── a Claim press from a LIST ───────────────────────────────────────────
+
+    /** A press on a card, with no prior visit to the offer's own page. */
+    private function listingClaim(int $offerId, array $extra = []): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson(
+            "/api/v1/public/sites/{$this->site->slug}/special-offer-visits/listing-claim-click",
+            array_merge(['special_offer_id' => $offerId], $extra),
+            ['X-Site-Key' => $this->key],
+        );
+    }
+
+    /*
+     * THE GAP THIS CLOSES. The Claim button is on the home page, on
+     * `/special-offers`, on `/bonuses/<type>` and on a casino's page, and a
+     * press there used to be recorded nowhere at all — which is most of the
+     * difference between this screen and what the affiliate programme counts.
+     */
+    public function test_a_press_from_a_list_is_recorded_without_any_prior_visit(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        $this->listingClaim($offer->id)->assertNoContent();
+
+        $visit = SpecialOfferVisit::firstOrFail();
+
+        $this->assertSame(1, $visit->claim_clicks);
+        $this->assertNotNull($visit->last_claim_click_at);
+        $this->assertSame($offer->id, $visit->special_offer_id);
+    }
+
+    /*
+     * open_count 0 IS THE DESIGN, not an oversight: the offer page was never
+     * opened, so the Opens figures must stay literally true.
+     */
+    public function test_a_press_from_a_list_counts_no_page_open(): void
+    {
+        $this->listingClaim($this->offer('special-offers')->id);
+
+        $this->assertSame(0, SpecialOfferVisit::firstOrFail()->open_count);
+    }
+
+    public function test_a_press_from_a_list_folds_into_a_session_already_open(): void
+    {
+        // Read the offer page, then press Claim on a card further down. One
+        // person, one session: one open and one press, not two sessions.
+        $offer = $this->offer('special-offers');
+        $payload = $this->payload($offer);
+
+        $this->track($payload)->assertStatus(201);
+        $this->listingClaim($offer->id)->assertNoContent();
+
+        $this->assertDatabaseCount('special_offer_visits', 1);
+
+        $visit = SpecialOfferVisit::firstOrFail();
+        $this->assertSame(1, $visit->open_count);
+        $this->assertSame(1, $visit->claim_clicks);
+    }
+
+    public function test_two_presses_from_a_list_are_one_session_and_two_clicks(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        $this->listingClaim($offer->id);
+        $this->listingClaim($offer->id);
+
+        $this->assertDatabaseCount('special_offer_visits', 1);
+        $this->assertSame(2, SpecialOfferVisit::firstOrFail()->claim_clicks);
+    }
+
+    /*
+     * THE SCOPE HOLDS HERE TOO. A press on a Free Spins card must not create
+     * the very row the offer gate exists to prevent — otherwise the gate
+     * would be closed on the front door and open on the back.
+     */
+    public function test_a_press_on_a_card_outside_the_special_offers_category_writes_nothing(): void
+    {
+        $this->listingClaim($this->offer('free-spins')->id)->assertNoContent();
+
+        $this->assertDatabaseCount('special_offer_visits', 0);
+    }
+
+    public function test_a_press_for_an_unknown_offer_is_ignored_quietly(): void
+    {
+        $this->listingClaim(999_999)->assertNoContent();
+        $this->listingClaim(0)->assertNoContent();
+
+        $this->assertDatabaseCount('special_offer_visits', 0);
+    }
+
+    public function test_a_press_from_a_list_records_the_page_it_came_from(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        $this->listingClaim($offer->id, ['page_url' => 'https://tracking.test/bonuses/special-offers']);
+
+        $this->assertSame(
+            'https://tracking.test/bonuses/special-offers',
+            SpecialOfferVisit::firstOrFail()->page_url,
+        );
+    }
+
+    public function test_a_press_from_a_list_keeps_the_device_and_the_address(): void
+    {
+        $offer = $this->offer('special-offers');
+
+        $this->withHeaders([
+            'X-Site-Key'  => $this->key,
+            'X-Visitor-IP' => '203.0.113.77',
+            'User-Agent'  => 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        ])->postJson(
+            "/api/v1/public/sites/{$this->site->slug}/special-offer-visits/listing-claim-click",
+            ['special_offer_id' => $offer->id],
+        )->assertNoContent();
+
+        $visit = SpecialOfferVisit::firstOrFail();
+
+        // A list press is a real visitor, so the row has to carry everything
+        // the country breakdown, the device split and the client list read.
+        $this->assertSame('203.0.113.77', $visit->primary_ip);
+        $this->assertSame('mobile', $visit->device_type);
     }
 
     public function test_a_claim_press_for_an_unknown_visit_is_ignored_quietly(): void
@@ -222,16 +338,6 @@ class SpecialOfferVisitTrackingTest extends TestCase
         $this->assertDatabaseCount('special_offer_visits', 0);
     }
 
-    public function test_every_bonus_category_is_tracked(): void
-    {
-        // One visit per type, all recorded: this screen now covers the whole
-        // bonus area rather than one slug of it.
-        foreach (['free-spins', 'no-deposit', 'cashback', 'reload'] as $slug) {
-            $this->track($this->payload($this->offer($slug)))->assertStatus(201);
-        }
-
-        $this->assertDatabaseCount('special_offer_visits', 4);
-    }
 
     public function test_scope_matches_the_single_model_check(): void
     {

@@ -957,6 +957,16 @@ Route::prefix('v1')->group(function () {
          * two — one call per click, and a visitor who taps twice is exactly
          * what the counter is there to record.
          */
+        /*
+         * A Claim press from a LIST — the home page, `/special-offers`,
+         * `/bonuses/<type>` or a casino's page. It carries the offer id
+         * instead of a visit uuid, because the visitor never opened the offer
+         * page and so has none. Declared BEFORE the `{visitUuid}` route below
+         * so `listing-claim-click` is not read as a uuid.
+         */
+        Route::post('special-offer-visits/listing-claim-click', [SpecialOfferVisitController::class, 'storeListingClaimClick'])
+            ->middleware('throttle:30,1');
+
         Route::post('special-offer-visits/{visitUuid}/claim-click', [SpecialOfferVisitController::class, 'storeClaimClick'])
             ->middleware('throttle:30,1');
 

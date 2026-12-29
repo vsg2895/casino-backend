@@ -112,6 +112,51 @@ class SpecialOfferVisitController extends Controller
      * useful to the caller: the button must open the operator's link whatever
      * happens here.
      */
+    /**
+     * A CLAIM PRESS FROM A LIST — the home page, `/special-offers`,
+     * `/bonuses/<type>` or a casino's page.
+     *
+     * Addressed by the OFFER rather than by a visit uuid, because the visitor
+     * never opened the offer page and so has no uuid. See
+     * SpecialOfferVisitRecorder::recordClaimClick() for what it writes and why
+     * the row carries `open_count` 0.
+     *
+     * 204 for everything, as everywhere else on this controller: an unknown
+     * offer, an offer this site does not publish, one outside the Special
+     * Offers category, a bot — all the same empty success, so a site key
+     * cannot be used to enumerate the catalogue. The visitor is mid-tap on
+     * the operator's link and a status here could only ever delay that.
+     */
+    public function storeListingClaimClick(\Illuminate\Http\Request $request): Response
+    {
+        /** @var Site $site */
+        $site = $request->get('_site');
+
+        $offerId = (int) $request->input('special_offer_id');
+
+        if ($offerId < 1) {
+            return response()->noContent();
+        }
+
+        $offer = SpecialOffer::with('bonusCategory')
+            ->casinoAttachedToSite($site->id)
+            ->find($offerId);
+
+        if ($offer === null) {
+            return response()->noContent();
+        }
+
+        $visit = $this->recorder->recordClaimClick($request, $offer, $site);
+
+        if ($visit !== null) {
+            // Only for a row created by this press — a reused one has already
+            // had its lookup queued.
+            $this->recorder->dispatchGeo($visit);
+        }
+
+        return response()->noContent();
+    }
+
     public function storeClaimClick(\Illuminate\Http\Request $request, string $site, string $visitUuid): Response
     {
         /** @var Site $resolvedSite */

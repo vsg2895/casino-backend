@@ -99,7 +99,113 @@ class NewsletterController extends Controller
             // MySQL treats `\` as the escape character on its own, SQLite (the
             // test database) does not, so without this an escaped `_` matches
             // nothing there and the protection would go untested.
-            ->when($search !== null, fn ($q) => $q->whereRaw('email LIKE ? ESCAPE ?', [$search, '\\']));
+            ->when($search !== null, fn ($q) => $q->whereRaw('email LIKE ? ESCAPE ?', [$search, '\\']))
+            ->when($request->boolean('country_mismatch'), $this->countryMismatch(...))
+            ->when($this->deviceFilter($request) !== null, fn (Builder $q) => $this->applyDevice($q, (string) $this->deviceFilter($request)))
+            ->when($request->boolean('unique_emails'), fn (Builder $q) => $this->oneRowPerAddress($q, $request->boolean('trashed')));
+    }
+
+    /**
+     * WHERE THE TWO COUNTRIES DISAGREE.
+     *
+     * `country_code` is GEOLOCATED from the signup address; the subscriber
+     * never saw it. `declared_country_code` is what they CHOSE on the form.
+     * They are two different kinds of fact, which is why the screen shows them
+     * as two columns — and the row worth looking at is the one where they do
+     * not match: somebody on a VPN, somebody travelling, or somebody telling
+     * the form what they think it wants to hear. That is the row a campaign
+     * targeted by country will get wrong.
+     *
+     * BOTH MUST BE PRESENT. A missing declaration is not a disagreement — the
+     * field is optional and most rows leave it empty — so a null on either
+     * side is excluded rather than counted as a mismatch, which would return
+     * almost the whole list and say nothing.
+     *
+     * Compared UPPERCASED: the two are written by different paths (one by the
+     * IP provider, one by the site's picker) and a case difference is not a
+     * difference of country.
+     */
+    private function countryMismatch(Builder $query): Builder
+    {
+        return $query
+            ->whereNotNull('country_code')
+            ->whereNotNull('declared_country_code')
+            ->whereRaw('UPPER(country_code) <> UPPER(declared_country_code)');
+    }
+
+    /**
+     * `?device=` — `mobile`, `desktop`, `tablet` or `unknown`.
+     *
+     * Read from `signup_device->type`, the block the signup form posts and
+     * `App\Support\DeviceProfile` normalises to exactly those three words.
+     * Anything else is ignored rather than matched, so a stray query string
+     * leaves the list showing everything instead of nothing.
+     */
+    private function deviceFilter(Request $request): ?string
+    {
+        $value = strtolower(trim((string) $request->query('device', '')));
+
+        return in_array($value, ['mobile', 'desktop', 'tablet', 'unknown'], true) ? $value : null;
+    }
+
+    /**
+     * `unknown` is BOTH shapes of "we do not know": no device block at all
+     * (a subscriber from before this was collected, or one with JavaScript
+     * off) and a block whose type the browser never told us. Treating those
+     * as two different buckets would split one answer in half.
+     */
+    private function applyDevice(Builder $query, string $device): Builder
+    {
+        if ($device !== 'unknown') {
+            return $query->where('signup_device->type', $device);
+        }
+
+        return $query->where(static function (Builder $q): void {
+            $q->whereNull('signup_device')->orWhereNull('signup_device->type');
+        });
+    }
+
+    /**
+     * ONE ROW PER ADDRESS, across every website.
+     *
+     * The list is per SITE — the unique key is (site_id, email) — so one
+     * person who subscribed on three of the network's domains is three rows,
+     * and the "Total" above the table counts them three times. With
+     * `?unique_emails=1` the table answers the other question: how many
+     * different PEOPLE are on the list.
+     *
+     * ── WHICH OF THE DUPLICATES SURVIVES ───────────────────────────────────
+     *
+     * The VERIFIED one, and the earliest among equals. That ordering is not
+     * arbitrary: a verified row is the one that can actually be mailed, and
+     * showing the pending copy of an address that is confirmed elsewhere would
+     * make the Verified column lie about that person. Among rows of the same
+     * standing the first subscription wins, so the answer is stable between
+     * two runs over unchanged data.
+     *
+     * Expressed as "no better row exists" rather than as a window function:
+     * the suite runs on SQLite and production on MySQL, and NOT EXISTS means
+     * the same thing on both. `LOWER()` on each side because an address is not
+     * case-sensitive, even though nothing currently stores a capital one.
+     *
+     * The subquery matches the outer query's soft-delete state, or the Trash
+     * view would deduplicate against rows it is not showing.
+     */
+    private function oneRowPerAddress(Builder $query, bool $trashed): Builder
+    {
+        $deleted = $trashed ? 'IS NOT NULL' : 'IS NULL';
+
+        return $query->whereRaw(
+            'NOT EXISTS ('
+            . ' SELECT 1 FROM newsletters AS better'
+            . ' WHERE better.deleted_at ' . $deleted
+            . '   AND LOWER(better.email) = LOWER(newsletters.email)'
+            . '   AND ('
+            . '        (better.verified = 1 AND newsletters.verified = 0)'
+            . '     OR (better.verified = newsletters.verified AND better.id < newsletters.id)'
+            . '   )'
+            . ')',
+        );
     }
 
     /**

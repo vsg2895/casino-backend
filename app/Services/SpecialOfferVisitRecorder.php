@@ -14,6 +14,7 @@ use App\Support\SchemaGuard;
 use App\Support\UserAgentParser;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * Writes the visit rows. The controllers above this are two thin shells.
@@ -46,35 +47,33 @@ final class SpecialOfferVisitRecorder
 
     /**
      * Phase 1. Returns null when the visit must not be recorded at all —
-     * today that means a bot, and nothing else.
+     * a bot, or an offer that is not a special offer.
      *
-     * ── WHY THERE IS NO LONGER AN OFFER-TYPE GATE (2026-12-29) ─────────────
+     * ── THE OFFER GATE IS DELIBERATE, AND IT WAS BRIEFLY REMOVED ──────────
      *
-     * This used to refuse any offer `SpecialOffer::isSpecialOffer()` said no
-     * to — an offer filed under Free Spins, Cashback, No Deposit or any other
-     * bonus type — and answer 204 without a log line. The reasoning was that
-     * the screen is called "Special Offers Visitors Ip Info", so it should
-     * hold special offers.
+     * On 2026-12-29 it was taken out, on the reasoning that every offer has a
+     * page at `/special-offers/{slug}` and so every offer's traffic belongs
+     * here. The owner's answer, the same day, was that this screen is about
+     * the SPECIAL OFFERS and is to stay that way: a Free Spins or Cashback
+     * page's traffic is not what it is for. Restored unchanged.
      *
-     * That reasoning did not survive contact with the catalogue. EVERY offer
-     * has a page at `/special-offers/{slug}` on every site: the route is
-     * deliberately dynamic and the public endpoint behind it
-     * (SpecialOfferController::baseQuery) applies no category scope at all, so
-     * a Free Spins offer renders exactly the same page, with exactly the same
-     * Claim button, as one filed under Special Offers. The gate therefore did
-     * not describe a different kind of page — it silently discarded most of
-     * the traffic to the same kind of page. On the catalogue it was measured
-     * against, 24 of 29 offers (83%) were dropped this way, which is the bulk
-     * of the gap the owner reported between this screen and what the affiliate
-     * programme reports back.
-     *
-     * The bot gate below stays: a crawler is not a visitor, on any page.
+     * Note what that means for the figures, because it is the question that
+     * keeps coming back: this screen reports a SUBSET of the bonus area on
+     * purpose, so it will always read lower than an affiliate programme that
+     * counts every click from every page. That is the screen's scope, not a
+     * fault in it.
      *
      * @param  array<string, mixed>  $payload
      */
     public function record(Request $request, SpecialOffer $offer, Site $site, array $payload): ?SpecialOfferVisit
     {
         $userAgent = $request->userAgent();
+
+        // THE OFFER GATE. Uses the model's own rule so this can never drift
+        // from the public listing — see SpecialOffer::isSpecialOffer().
+        if (! $offer->isSpecialOffer()) {
+            return null;
+        }
 
         $agent = UserAgentParser::parse($userAgent);
 
@@ -254,6 +253,119 @@ final class SpecialOfferVisitRecorder
      * an identity, and matching on it would collapse every unidentifiable
      * visitor in the window into a single row.
      */
+    /**
+     * A CLAIM PRESS FROM A LIST, where no visit row may exist yet.
+     *
+     * ── WHY THIS IS NOT THE PHASE-3 ENDPOINT ───────────────────────────────
+     *
+     * `storeClaimClick()` addresses a visit by the uuid phase 1 handed back,
+     * which only exists on an offer's own page. But the Claim button is also
+     * on the home page, on `/special-offers`, on `/bonuses/<type>` and on a
+     * casino's page — and those presses were invisible, which is most of the
+     * gap the owner reported between this screen and the affiliate
+     * programme's own figures. The visitor never opened the offer page, so
+     * there is nothing to address and the press has to carry the OFFER.
+     *
+     * ── open_count = 0 IS THE WHOLE DESIGN ─────────────────────────────────
+     *
+     * A press from a list is a session in which the offer page was never
+     * opened, and the row says exactly that: `open_count` 0, so the Opens
+     * figures stay literally true and `opens` can simply be smaller than
+     * `visits` for a set full of list presses. Nothing is invented, and the
+     * row carries the same address, geography and device as any other, so the
+     * country breakdown, the device split and the client list all include
+     * these people without a special case.
+     *
+     * It REUSES a recent visit when there is one — the same 30-minute window
+     * every other hit uses — so somebody who reads the offer page and then
+     * presses Claim on a card further down is one session with one open and
+     * one press, not two sessions.
+     *
+     * The offer gate and the bot gate apply exactly as they do to an open: a
+     * press on a Free Spins card is not recorded, because this screen is
+     * about the Special Offers.
+     */
+    public function recordClaimClick(Request $request, SpecialOffer $offer, Site $site): ?SpecialOfferVisit
+    {
+        if (! $offer->isSpecialOffer()) {
+            return null;
+        }
+
+        $userAgent = $request->userAgent();
+        $agent = UserAgentParser::parse($userAgent);
+
+        if ($agent['is_bot']) {
+            return null;
+        }
+
+        $resolved = $this->ips->resolve($request);
+
+        return DB::transaction(function () use ($resolved, $offer, $site, $userAgent, $agent, $request): SpecialOfferVisit {
+            $visit = $this->findRecentVisit($resolved['primary'], $offer->id);
+
+            if ($visit === null) {
+                $visit = new SpecialOfferVisit([
+                    'visit_uuid' => (string) Str::uuid(),
+                    // NOT 1. The offer page was not opened; see the docblock.
+                    'open_count' => 0,
+                ]);
+
+                $visit->fill([
+                    'special_offer_id' => $offer->id,
+                    'site_id'          => $site->id,
+                    'primary_ip'       => $resolved['primary'],
+                    'headers_raw'      => $resolved['headers_raw'],
+                    'user_agent'       => $userAgent,
+                    'referer'          => $request->header('Referer'),
+                    // The list the press came from, so an operator can see
+                    // WHERE a conversion started.
+                    'page_url'         => $this->claimPageUrl($request),
+                    'accept_language'  => $request->header('Accept-Language'),
+                    'device_type'      => $agent['device_type'],
+                    'browser'          => $agent['browser'],
+                    'os'               => $agent['os'],
+                ])->save();
+
+                /*
+                 * The same address rows an open would have written, so this
+                 * row resolves a country and a VPN verdict like any other —
+                 * a list press is a real visitor and belongs in the country
+                 * breakdown and the client list.
+                 */
+                $this->storeRows($visit, $resolved['rows']);
+
+                if ($resolved['country_hint'] !== null && $resolved['primary'] !== null) {
+                    SpecialOfferVisitIp::where('special_offer_visit_id', $visit->id)
+                        ->where('ip', $resolved['primary'])
+                        ->whereNull('country_code')
+                        ->update(['country_code' => $resolved['country_hint']]);
+                }
+
+                $visit->refresh()->refreshDerivedFlags();
+            }
+
+            // `timestamps = false`, as on the phase-3 endpoint: a press must
+            // not move `updated_at`, which means "last opened" here.
+            $visit->timestamps = false;
+            $visit->increment('claim_clicks', 1, ['last_claim_click_at' => now()]);
+            $visit->timestamps = true;
+
+            return $visit;
+        });
+    }
+
+    /** The page the press happened on, bounded and only when it is a URL. */
+    private function claimPageUrl(Request $request): ?string
+    {
+        $url = $request->input('page_url');
+
+        if (! is_string($url) || $url === '' || filter_var($url, FILTER_VALIDATE_URL) === false) {
+            return null;
+        }
+
+        return mb_substr($url, 0, 2000);
+    }
+
     private function findRecentVisit(?string $primaryIp, int $offerId): ?SpecialOfferVisit
     {
         if ($primaryIp === null) {

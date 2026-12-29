@@ -209,6 +209,24 @@ class SpecialOfferVisitController extends Controller
 
         $clickedVisits = $hasClicks ? (clone $base())->where('claim_clicks', '>', 0)->count() : 0;
 
+        /*
+         * PRESSES THAT CAME FROM A LIST, not from the offer's own page.
+         *
+         * A row with `open_count` 0 is a session in which the offer page was
+         * never opened — somebody pressed Claim on a card on the home page,
+         * on `/special-offers`, on a bonus type's page or on a casino's page.
+         * Those presses used to be invisible entirely, and they are the bulk
+         * of what an affiliate programme counts and this screen did not.
+         *
+         * Published SEPARATELY rather than only folded into the totals,
+         * because the two answer different questions: "how many people read
+         * the offer and then went" against "how many went straight from a
+         * list". The totals above already include both.
+         */
+        $listingClicks = $hasClicks
+            ? (int) (clone $base())->where('open_count', 0)->sum('claim_clicks')
+            : 0;
+
         $topCountries = $this->countries($base);
         $unknownCountry = $this->countriesUnresolved($base);
         $devices = $this->devices($base);
@@ -236,6 +254,7 @@ class SpecialOfferVisitController extends Controller
             'claim_clicks_30d'   => $clicks30d,
             'claim_clicks_total' => $clicksTotal,
             'clicked_visits'     => $clickedVisits,
+            'listing_clicks'     => $listingClicks,
             /*
              * Visits that clicked, over visits recorded — the funnel, in one
              * number. Counted on VISITS, not on clicks, so a double tap cannot
