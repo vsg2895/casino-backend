@@ -50,9 +50,36 @@ Schedule::command('promotions:dispatch-due')
 // is already stuck. Removing it means a killed run costs one missed minute
 // instead of needing `schedule:clear-cache` to recover.
 /*
- * Bonus Template Builder. Every minute, like the promotion sweeps beside it:
- * a template's send time is a wall-clock instant (anchor + N days, same time
- * of day), so a coarser tick would deliver late by up to its own interval.
+ * Bonus Template Builder. HOURLY, and deliberately not every minute like the
+ * two sweeps beside it.
+ *
+ * ── WHY A COARSE TICK IS CORRECT HERE AND WRONG FOR ITS NEIGHBOURS ─────────
+ *
+ * Nobody is ever skipped by a coarser tick, because the window is open-ended:
+ * RecipientFinder asks `anchor <= now - delay_days`, not "is this the minute
+ * it came due". A person who became due at 19:30 is still due at 20:00 and is
+ * picked up then. The only thing an interval costs is LATENESS, capped at the
+ * interval itself.
+ *
+ * And lateness is cheap at this resolution. `BonusTemplate::MIN_DELAY_DAYS`
+ * is 1, so the shortest delay this feature can express is a whole day — an
+ * hour is 4% of it, and 2% of the two-day delay in the usual case. Minute
+ * precision was buying a tolerance nobody can perceive at the price of 1,440
+ * framework boots a day, ~1,439 of which find nobody due.
+ *
+ * Its neighbours are not like that and must stay on the minute:
+ * `promotions:dispatch-due` fires campaigns at an operator-picked wall-clock
+ * time (including a one-off set to the minute), and
+ * `promotions:dispatch-verification` works in `delay_minutes`, which can be
+ * smaller than an hour. A coarse tick there would make the stored time a lie.
+ *
+ * THE ONE THING TO WATCH is backlog drain rate, not correctness. The sweep
+ * queues at most `--limit` (default 500) per delay group per run, so capacity
+ * falls from 720,000 a day to 12,000. That is far above this network's list,
+ * but a campaign activated with "include the existing backlog" ON turns the
+ * whole history due at once — 5,000 people then take ten hourly runs instead
+ * of ten minutes. Raise `--limit` here, or run the command by hand once, if
+ * that ever matters.
  *
  * NO withoutOverlapping(), for the same reason it was removed from
  * promotions:dispatch-verification below: a stranded cache lock SILENTLY MUTES
@@ -76,7 +103,7 @@ Schedule::command('promotions:dispatch-due')
  * overlap mutex a stranded lock here expires within the minute.
  */
 Schedule::command('bonus-templates:dispatch')
-    ->everyMinute()
+    ->hourly()
     ->onOneServer();
 
 Schedule::command('promotions:dispatch-verification')
