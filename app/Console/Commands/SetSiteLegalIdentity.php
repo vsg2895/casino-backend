@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Jobs\RevalidateNextJsSites;
-use App\Models\{Site, CmsPage};
+use App\Models\{Site, CmsPage, OfferPageText};
 use App\Support\{LegalPageContent, LegalIdentity, SiteCache};
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\{Schema, DB};
@@ -23,6 +23,22 @@ use Throwable;
  *     Sites → Edit → Legal identity. Only the options given are written; an
  *     option given as "" clears that field, which hides its line on the public
  *     pages (see App\Support\LegalIdentity).
+ *  1b. THE FOOTER, whenever `--address` is given. The registered address a
+ *     visitor reads at the bottom of every page is NOT the `sites` column set
+ *     in step 1 — it is `footer_postal_address` in the site's own copy, and
+ *     failing that the string compiled into that site's `constants/copy.ts`.
+ *     So setting the legal identity alone used to leave the footer printing
+ *     the OLD address on every page while the legal pages printed the new one,
+ *     with nothing to say the two had diverged. This writes the override so
+ *     both read the same value, and `--address=""` removes it again. Skip with
+ *     `--no-footer`.
+ *
+ *     It does NOT edit `constants/copy.ts`; that string is the compiled
+ *     fallback and only a deploy changes it. The override wins over it, so a
+ *     site is correct from the moment this runs — but the two will disagree in
+ *     the repository until the site is next deployed, which is worth knowing
+ *     when somebody later reads copy.ts and believes it.
+ *
  *  2. Only with `--rewrite-pages` (off by default, so a plain run never
  *     changes a page's text): converts identity TEXT inside the site's pages to tokens, so the pages,
  *     the footer and the JSON-LD all read the value from the row:
@@ -71,9 +87,89 @@ class SetSiteLegalIdentity extends Command
                             {--address-was=* : Old text printed in the pages where the registered address belongs}
                             {--jurisdiction-was=* : Old text printed in the pages where the governing law belongs}
                             {--rewrite-pages : Also convert identity text inside the site pages to tokens (step 2), off by default}
+                            {--no-footer : Do not point the site footer at the address being set (step 1b)}
                             {--dry-run : Report what would change and write nothing}';
 
     protected $description = "Set a site's legal identity and point its legal pages, footer and JSON-LD at it";
+
+    /**
+     * WHAT THE FOOTER SHOULD SAY, or null for "leave it alone".
+     *
+     * The address at the bottom of every page is `footer_postal_address` in
+     * the site's own copy, falling back to the string compiled into that
+     * site's `constants/copy.ts` — it is NOT the `sites.registered_address`
+     * column this command's step 1 writes. Setting one without the other left
+     * a site printing its OLD address in the footer and the new one on its
+     * legal pages, which is exactly the kind of divergence nobody notices
+     * until a compliance check does.
+     *
+     * So an `--address` run points both at the same value by default:
+     *
+     *   --address="…"   writes the override;
+     *   --address=""    removes it, so the footer falls back to copy.ts (the
+     *                   override cannot express "print nothing" — see the note
+     *                   on OfferPageCopy::forChrome);
+     *   --no-footer     leaves it entirely alone.
+     *
+     * @return array{value: ?string, now: string}|null
+     */
+    private function footerUpdate(Site $site): ?array
+    {
+        if ($this->option('no-footer') || $this->option('address') === null) {
+            return null;
+        }
+
+        $value = trim((string) $this->option('address'));
+        $value = $value === '' ? null : $value;
+
+        $now = (string) (OfferPageText::query()
+            ->where('site_id', $site->getKey())
+            ->whereNull('casino_id')
+            ->where('key', self::FOOTER_KEY)
+            ->value('value') ?? '');
+
+        // Nothing to say when it already reads what it would be set to.
+        if ($now === ($value ?? '')) {
+            return null;
+        }
+
+        return ['value' => $value, 'now' => $now];
+    }
+
+    /**
+     * Through the MODEL, never a raw query: OfferPageTextObserver is what
+     * flushes the site's `site-copy` cache and revalidates the footer, and a
+     * builder update would write the row and leave every page serving the old
+     * address from cache.
+     *
+     * A ROW MEANS "OVERRIDDEN" in this feature, so clearing deletes rather
+     * than storing an empty string — see the OfferPageText docblock.
+     */
+    private function writeFooter(Site $site, ?string $value): void
+    {
+        $query = OfferPageText::query()
+            ->where('site_id', $site->getKey())
+            ->whereNull('casino_id')
+            ->where('key', self::FOOTER_KEY);
+
+        if ($value === null) {
+            $query->get()->each->delete();
+
+            return;
+        }
+
+        $row = $query->first() ?? new OfferPageText([
+            'site_id'   => $site->getKey(),
+            'casino_id' => null,
+            'key'       => self::FOOTER_KEY,
+        ]);
+
+        $row->value = $value;
+        $row->save();
+    }
+
+    /** The site-copy key the footer's <address> element reads. */
+    private const string FOOTER_KEY = 'footer_postal_address';
 
     /** option => [column, max length], lengths as in 2026_11_20_100000. */
     private const array FIELDS = [
@@ -122,6 +218,8 @@ class SetSiteLegalIdentity extends Command
             return self::FAILURE;
         }
 
+        $footer = $this->footerUpdate($site);
+
         // Step 2 only on request: by default the pages' text is never touched,
         // so running this to set a field cannot change what a legal page says.
         $rewritePages = (bool) $this->option('rewrite-pages');
@@ -129,7 +227,7 @@ class SetSiteLegalIdentity extends Command
             ? $this->pageUpdates($site, $this->replacements($site))
             : ['rows' => [], 'changed' => []];
 
-        if ($fields === [] && $pages['changed'] === []) {
+        if ($fields === [] && $pages['changed'] === [] && $footer === null) {
             $this->error('Nothing to do — pass at least one of: --' . implode(', --', array_keys(self::FIELDS)) . '.');
 
             return self::FAILURE;
@@ -147,6 +245,16 @@ class SetSiteLegalIdentity extends Command
             ));
         }
 
+        if ($footer !== null) {
+            $this->table(['Footer address', 'Now', 'Becomes'], [[
+                'footer_postal_address',
+                $footer['now'] === '' ? '— (site\'s own constants/copy.ts)' : $footer['now'],
+                $footer['value'] === null ? '— (override removed)' : $footer['value'],
+            ]]);
+        } elseif ($this->option('no-footer')) {
+            $this->line('  Footer: not touched (--no-footer).');
+        }
+
         if (! $rewritePages) {
             $this->line('  Pages: not touched (pass --rewrite-pages to convert identity text to tokens).');
         } elseif ($pages['rows'] === []) {
@@ -162,9 +270,13 @@ class SetSiteLegalIdentity extends Command
         }
 
         try {
-            DB::transaction(function () use ($site, $fields, $pages): void {
+            DB::transaction(function () use ($site, $fields, $pages, $footer): void {
                 if ($fields !== []) {
                     $site->forceFill($fields)->save();
+                }
+
+                if ($footer !== null) {
+                    $this->writeFooter($site, $footer['value']);
                 }
 
                 foreach ($pages['changed'] as $entry) {
