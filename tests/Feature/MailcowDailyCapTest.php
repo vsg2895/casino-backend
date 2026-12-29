@@ -73,6 +73,27 @@ class MailcowDailyCapTest extends TestCase
         // day's ceiling, and the assertions would be measuring the wrong limit.
         config()->set('warmup.send_timeout', 86_400);
 
+
+        /*
+         * THE .ENV SMTP MAILBOX IS WHAT THIS FILE IS ABOUT, SO SAY SO.
+         *
+         * Tests\TestCase rewrites EVERY configured transport to `array` so a
+         * test can never hand mail to a live relay, and its own comment says a
+         * test needing a specific transport registers one after setUp(). This
+         * file is that case, and it is not cosmetic:
+         * WarmupRateLimiter::sendsThroughEnvSmtp() decides which pair of limits
+         * applies by reading `mail.mailers.<x>.transport`, so with the rewrite
+         * in place every assertion here was silently measuring the
+         * OTHER-ACCOUNTS limits (OTHER_ACCOUNTS_PER_MINUTE, default 8) instead
+         * of the warmup mailbox's own — which is why a file configured for 4 a
+         * minute reported 8.
+         *
+         * Nothing can be delivered by naming the transport: TestCase has
+         * already pointed it at 127.0.0.1:1025 with no credentials, and every
+         * test here runs under Mail::fake().
+         */
+        config()->set('mail.mailers.' . config('warmup.mailer', 'smtp') . '.transport', 'smtp');
+
         Cache::flush();
     }
 
@@ -181,6 +202,16 @@ class MailcowDailyCapTest extends TestCase
         [$site] = $this->siteWithKey(['slug' => 'idevaffiliation']);
         $send = $this->warmupRun($site);
 
+        /*
+         * SPACING IS OFF FOR THE WHOLE SUITE and this is the one test here
+         * that measures it: phpunit.xml pins WARMUP_MIN_INTERVAL_SECONDS=0 so
+         * the other 2,200 tests do not pay a 7.5-second gap per message, and
+         * `null` is what the production .env leaves it at — "derive it from
+         * the window". WarmupRateLimitTest does exactly the same thing for the
+         * same reason.
+         */
+        config()->set('warmup.rate_limit.min_interval_seconds', null);
+
         $this->batch($this->seedAddresses(4), $site, $send);
 
         $times = WarmupSendRecipient::query()->orderBy('id')->pluck('sent_at')
@@ -263,6 +294,22 @@ class MailcowDailyCapTest extends TestCase
     public function test_the_next_day_sends_the_remainder(): void
     {
         Mail::fake();
+        /*
+         * Queue::fake() IS LOAD-BEARING HERE, not tidiness.
+         *
+         * The suite runs the `sync` connection, where a DELAYED dispatch is
+         * executed immediately rather than delayed. The first batch exhausts
+         * the day and defers its remainder as exactly such a dispatch, so
+         * without this the deferred job runs inside the dispatch that created
+         * it, exhausts the day again, defers again — and the test dies of a
+         * stack overflow rather than an assertion. Its sibling
+         * `test_the_addresses_over_the_cap_are_deferred_not_failed` fakes the
+         * queue for the same reason.
+         *
+         * The remainder is then run by hand below, which is what this test is
+         * actually about: the same addresses, after the date has rolled.
+         */
+        Queue::fake();
         [$site] = $this->siteWithKey(['slug' => 'idevaffiliation']);
         $emails = $this->seedAddresses(self::PER_DAY + 4);
         $send = $this->warmupRun($site);

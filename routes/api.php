@@ -546,6 +546,11 @@ Route::prefix('v1')->group(function () {
          */
         Route::get('special-offer-visits/count',   [AdminSpecialOfferVisitController::class, 'count']);
         Route::get('special-offer-visits/stats',   [AdminSpecialOfferVisitController::class, 'stats']);
+        // One row per distinct visitor rather than per visit. Both literals,
+        // and both declared BEFORE the `{specialOfferVisit}` route below, or
+        // "visitors" is swallowed as an id — see backend/CLAUDE.md.
+        Route::get('special-offer-visits/visitors/count', [AdminSpecialOfferVisitController::class, 'visitorsCount']);
+        Route::get('special-offer-visits/visitors', [AdminSpecialOfferVisitController::class, 'visitors']);
         Route::post('special-offer-visits/resolve-geo', [AdminSpecialOfferVisitController::class, 'resolveGeo']);
         Route::get('special-offer-visits',         [AdminSpecialOfferVisitController::class, 'index']);
         Route::get('special-offer-visits/{specialOfferVisit}', [AdminSpecialOfferVisitController::class, 'show'])

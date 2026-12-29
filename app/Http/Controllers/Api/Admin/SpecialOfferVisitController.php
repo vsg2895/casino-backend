@@ -211,6 +211,7 @@ class SpecialOfferVisitController extends Controller
 
         $topCountries = $this->countries($base);
         $unknownCountry = $this->countriesUnresolved($base);
+        $devices = $this->devices($base);
 
         return response()->json([
             'visits_today'     => $today,
@@ -263,6 +264,12 @@ class SpecialOfferVisitController extends Controller
              * or unresolved geography.
              */
             'countries_unresolved' => $unknownCountry,
+            /*
+             * WHAT THEY BROWSED ON. Three real values plus the NULL bucket,
+             * so the four rows sum to the visit total and the screen can show
+             * a share without a second request.
+             */
+            'devices'              => $devices,
         ]);
     }
 
@@ -290,6 +297,182 @@ class SpecialOfferVisitController extends Controller
         }
 
         return response()->json(['queued' => $ids->count()]);
+    }
+
+    /**
+     * ONE ROW PER REAL VISITOR, not per visit.
+     *
+     * ── WHY THIS EXISTS ────────────────────────────────────────────────────
+     *
+     * The table beside it lists VISITS: a person who opened three offers over
+     * two weeks is three rows, and the screen could say how many addresses
+     * there were in total but never WHO they were. The owner asked for "my
+     * real unique clients", which is this: one line per distinct address, with
+     * everything that address ever did folded onto it.
+     *
+     * ── WHAT A "VISITOR" IS HERE, STATED PLAINLY ───────────────────────────
+     *
+     * It is `primary_ip` — the address the site's own server reported about
+     * the browser (`X-Visitor-IP`), which is the identity every other number
+     * on this screen already uses: the dedup window keys on it, the unique
+     * tiles count it, and the country breakdown resolves it.
+     *
+     * It is NOT a person, and the screen must not pretend otherwise:
+     *
+     *  - a household or an office behind one NAT is ONE row;
+     *  - a phone moving between wifi and mobile data is TWO;
+     *  - a visit whose address could not be resolved has no identity at all
+     *    and is EXCLUDED, exactly as COUNT(DISTINCT) excludes it from the
+     *    unique tiles. Lumping every unknown together would invent a client.
+     *
+     * That is the best this data supports, and it is the same compromise the
+     * rest of the screen already makes — so the figures agree with each other,
+     * which matters more here than a cleverer identity that agreed with
+     * nothing.
+     *
+     * Filtered through the SAME filtered() builder as the visits table, so
+     * every control above the table narrows this view identically.
+     */
+    public function visitors(Request $request): JsonResponse
+    {
+        $perPage = min(max($request->integer('per_page') ?: self::PER_PAGE, 1), 200);
+        $page    = max($request->integer('page') ?: 1, 1);
+
+        /*
+         * One row more than the page, so "is there a next page" is answered
+         * without a second COUNT over a grouped query. The extra row is
+         * dropped before the response is built — this is the same trick the
+         * other hand-built admin endpoints use.
+         */
+        /*
+         * NOT forPage(): it derives the offset from the SAME number it uses as
+         * the limit, so asking for one extra row also skips one extra row per
+         * page — page 2 of a 2-row page started at row 3 and the last page came
+         * back empty. The offset is the page size; only the limit is +1.
+         */
+        $rows = $this->visitorQuery($request)
+            ->offset(($page - 1) * $perPage)
+            ->limit($perPage + 1)
+            ->get();
+
+        $hasMore = $rows->count() > $perPage;
+        $rows    = $rows->take($perPage);
+
+        return response()->json([
+            'data' => $rows->map(static fn (object $row): array => [
+                'ip'            => (string) $row->ip,
+                'country_code'  => $row->country_code === null ? null : (string) $row->country_code,
+                'country'       => $row->country === null ? null : (string) $row->country,
+                'device_type'   => $row->device_type === null ? null : (string) $row->device_type,
+                'visits'        => (int) $row->visits,
+                'opens'         => (int) $row->opens,
+                'claim_clicks'  => (int) $row->claim_clicks,
+                'offers'        => (int) $row->offers,
+                'sites'         => (int) $row->sites,
+                'vpn_suspected' => (bool) $row->vpn_suspected,
+                'first_seen_at' => $row->first_seen_at === null ? null : (string) $row->first_seen_at,
+                'last_seen_at'  => $row->last_seen_at === null ? null : (string) $row->last_seen_at,
+            ])->values()->all(),
+            'meta' => ['has_more' => $hasMore, 'per_page' => $perPage, 'current_page' => $page],
+        ]);
+    }
+
+    /**
+     * How many distinct visitors the current filters describe.
+     *
+     * A COUNT(DISTINCT primary_ip) rather than a count of the grouped query:
+     * the two are the same number by construction, and this one is served by
+     * `so_visits_dedup_idx`, which leads on that column.
+     */
+    public function visitorsCount(Request $request): JsonResponse
+    {
+        $total = (int) $this->filtered($request)
+            ->whereNotNull('special_offer_visits.primary_ip')
+            ->distinct()
+            ->count('special_offer_visits.primary_ip');
+
+        return response()->json(['total' => $total]);
+    }
+
+    /**
+     * The grouped builder behind both methods above.
+     *
+     * `MIN()` over `country_code`, `country` and `device_type` is a
+     * DETERMINISTIC PICK, not an average: one address almost always resolves
+     * to one country, and the rare visitor who switched browser on the same
+     * connection gets whichever of their devices sorts first rather than a
+     * value that changes between two runs over unchanged data. The alternative
+     * — a correlated "most recent" subquery per row — costs far more than the
+     * question is worth on a screen that already shows the visits underneath.
+     *
+     * The geography join is a LEFT join on purpose: a visitor whose lookup has
+     * not run yet still belongs in the list, with an empty country, rather
+     * than disappearing from their own operator's client list.
+     *
+     * @return QueryBuilder
+     */
+    private function visitorQuery(Request $request): QueryBuilder
+    {
+        return $this->filtered($request)
+            ->toBase()
+            ->whereNotNull('special_offer_visits.primary_ip')
+            ->leftJoinSub(self::primaryGeo(), 'primary_geo', function (JoinClause $join): void {
+                $join->on('primary_geo.special_offer_visit_id', '=', 'special_offer_visits.id')
+                    ->on('primary_geo.ip', '=', 'special_offer_visits.primary_ip');
+            })
+            ->groupBy('special_offer_visits.primary_ip')
+            ->selectRaw(
+                'special_offer_visits.primary_ip as ip,'
+                . ' MIN(primary_geo.country_code) as country_code,'
+                . ' MIN(primary_geo.country) as country,'
+                . ' MIN(special_offer_visits.device_type) as device_type,'
+                . ' COUNT(*) as visits,'
+                . ' COALESCE(SUM(special_offer_visits.open_count), 0) as opens,'
+                . ' COALESCE(SUM(special_offer_visits.claim_clicks), 0) as claim_clicks,'
+                . ' COUNT(DISTINCT special_offer_visits.special_offer_id) as offers,'
+                . ' COUNT(DISTINCT special_offer_visits.site_id) as sites,'
+                . ' MAX(special_offer_visits.vpn_suspected) as vpn_suspected,'
+                . ' MIN(special_offer_visits.created_at) as first_seen_at,'
+                . ' MAX(special_offer_visits.created_at) as last_seen_at',
+            )
+            // Busiest client first — the one an operator wants to see. Visits
+            // break a tie, then the address itself, so the order is total and
+            // a page boundary cannot show the same row twice.
+            ->orderByDesc('opens')
+            ->orderByDesc('visits')
+            ->orderBy('special_offer_visits.primary_ip');
+    }
+
+    /**
+     * Desktop / mobile / tablet / unknown, over the filtered set.
+     *
+     * The NULL bucket is REPORTED, never folded into desktop: a visit with no
+     * user-agent is usually something automated that got past the bot check,
+     * and a screen that quietly files those as desktops is lying about the
+     * split the owner is reading it for.
+     *
+     * @param  callable(): Builder  $base
+     * @return list<array{device_type: string, visits: int, opens: int, visitors: int}>
+     */
+    private function devices(callable $base): array
+    {
+        $rows = $base()->toBase()
+            ->groupBy('special_offer_visits.device_type')
+            ->selectRaw(
+                'special_offer_visits.device_type as device_type,'
+                . ' COUNT(*) as visits,'
+                . ' COALESCE(SUM(special_offer_visits.open_count), 0) as opens,'
+                . ' COUNT(DISTINCT special_offer_visits.primary_ip) as visitors',
+            )
+            ->orderByDesc('visits')
+            ->get();
+
+        return $rows->map(static fn (object $row): array => [
+            'device_type' => $row->device_type === null ? 'unknown' : (string) $row->device_type,
+            'visits'      => (int) $row->visits,
+            'opens'       => (int) $row->opens,
+            'visitors'    => (int) $row->visitors,
+        ])->values()->all();
     }
 
     /**
@@ -515,6 +698,26 @@ class SpecialOfferVisitController extends Controller
 
         if ($casinoId = $request->integer('casino_id')) {
             $query->whereHas('specialOffer', static fn (Builder $o): Builder => $o->where('casino_id', $casinoId));
+        }
+
+        /*
+         * DESKTOP / MOBILE / TABLET.
+         *
+         * `device_type` is written at record time by UserAgentParser and is
+         * one of exactly three words, or NULL when the browser sent no
+         * user-agent at all. `unknown` selects that NULL bucket, so the four
+         * options the screen offers partition the set and the numbers add up
+         * to the unfiltered total.
+         *
+         * Anything else is IGNORED rather than matched: a stray value in the
+         * query string must leave the screen showing everything, not nothing.
+         */
+        $device = strtolower(trim((string) $request->query('device_type', '')));
+
+        if ($device === 'unknown') {
+            $query->whereNull('device_type');
+        } elseif (in_array($device, ['desktop', 'mobile', 'tablet'], true)) {
+            $query->where('device_type', $device);
         }
 
         if ($request->boolean('mismatch_only')) {

@@ -176,7 +176,21 @@ class AdminCatalogTest extends TestCase
 
         $this->assertSame($original, SpecialOffer::find($id)->slug, 'a rename must not move the link');
         // Nothing moved, so there is nothing to redirect.
-        $this->assertSame(0, \App\Models\Redirect::query()->count());
+        /*
+         * COUNTED EXCLUDING THE SEEDED `/forum` ROW.
+         *
+         * Every site gets a `/forum` → `/reviews` 301 the moment it is
+         * created (SiteForumFlagObserver::created) — the rename of the old
+         * forum path, applied to new domains as well as to the backfilled
+         * ones. It has nothing to do with this test, and counting the whole
+         * table made four tests here fail the day that observer landed while
+         * the behaviour they describe was still correct.
+         *
+         * Scoped rather than deleted: the point is "this rename wrote no
+         * redirect", and a scoped count says exactly that and keeps saying it
+         * if another unrelated row is ever seeded.
+         */
+        $this->assertSame(0, \App\Models\Redirect::query()->where('source_path', '!=', '/forum')->count());
     }
 
     public function test_a_second_move_repoints_the_first_redirect(): void
@@ -241,7 +255,7 @@ class AdminCatalogTest extends TestCase
         $this->putJson("/api/v1/admin/special-offers/{$id}", ['rating' => 4])->assertOk();
 
         $this->assertSame($original, SpecialOffer::find($id)->slug);
-        $this->assertSame(0, \App\Models\Redirect::query()->count(), 'no rename, no redirect');
+        $this->assertSame(0, \App\Models\Redirect::query()->where('source_path', '!=', '/forum')->count(), 'no rename, no redirect');
     }
 
     public function test_a_hand_written_slug_survives_a_rename_in_the_same_save(): void
@@ -382,7 +396,7 @@ class AdminCatalogTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.slug', 'old-brand');
 
-        $this->assertSame(0, \App\Models\Redirect::query()->count(), 'no move, no redirect');
+        $this->assertSame(0, \App\Models\Redirect::query()->where('source_path', '!=', '/forum')->count(), 'no move, no redirect');
     }
 
     public function test_a_second_casino_move_repoints_the_first_redirect(): void
@@ -764,7 +778,7 @@ class AdminCatalogTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.slug', 'no-deposit-offers');
 
-        $this->assertSame(0, \App\Models\Redirect::query()->count(), 'no move, no redirect');
+        $this->assertSame(0, \App\Models\Redirect::query()->where('source_path', '!=', '/forum')->count(), 'no move, no redirect');
         $this->assertNotNull($site);
     }
 
@@ -789,7 +803,10 @@ class AdminCatalogTest extends TestCase
 
         // A site that does not publish the Bonus area never served the old
         // address, so it gets no rule.
-        $this->assertDatabaseMissing('redirects', ['site_id' => $offSite->id]);
+        // Scoped past the seeded `/forum` row — see the note above. What is
+        // being asserted is that no BONUS redirect was written for a site that
+        // never served the old bonus path.
+        $this->assertDatabaseMissing('redirects', ['site_id' => $offSite->id, 'source_path' => '/bonuses/cashback']);
     }
 
     public function test_a_second_bonus_category_move_repoints_the_first_redirect(): void

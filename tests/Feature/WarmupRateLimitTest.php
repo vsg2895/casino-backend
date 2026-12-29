@@ -60,6 +60,26 @@ class WarmupRateLimitTest extends TestCase
     {
         parent::setUp();
 
+        /*
+         * THE .ENV SMTP MAILBOX IS WHAT THIS FILE IS ABOUT, SO SAY SO.
+         *
+         * Tests\TestCase rewrites EVERY configured transport to `array` so a
+         * test can never hand mail to a live relay, and its own comment says a
+         * test needing a specific transport registers one after setUp(). This
+         * file is that case, and it is not cosmetic:
+         * WarmupRateLimiter::sendsThroughEnvSmtp() decides which pair of limits
+         * applies by reading `mail.mailers.<x>.transport`, so with the rewrite
+         * in place every assertion here was silently measuring the
+         * OTHER-ACCOUNTS limits (OTHER_ACCOUNTS_PER_MINUTE, default 8) instead
+         * of the warmup mailbox's own — which is why a file configured for 4 a
+         * minute reported 8.
+         *
+         * Nothing can be delivered by naming the transport: TestCase has
+         * already pointed it at 127.0.0.1:1025 with no credentials, and every
+         * test here runs under Mail::fake().
+         */
+        config()->set('mail.mailers.' . config('warmup.mailer', 'smtp') . '.transport', 'smtp');
+
         Carbon::setTestNow('2026-09-26 12:00:00');
         Sleep::fake(syncWithCarbon: true);
 

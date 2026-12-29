@@ -206,7 +206,18 @@ class ReceiverCampaignPacingTest extends TestCase
         $result = app(ReceiverCampaignSender::class)->sendChunk($this->credential(), $this->mailer(), $this->receiverIds(4));
 
         $this->assertSame(
-            ['requested' => 4, 'eligible' => 4, 'sent' => 4, 'failed' => 0, 'skipped' => 0, 'suppressed' => 0, 'deferred' => []],
+            [
+                'requested' => 4, 'eligible' => 4, 'sent' => 4, 'failed' => 0, 'skipped' => 0, 'suppressed' => 0,
+                'deferred' => [],
+                /*
+                 * NULL BECAUSE NOTHING WAS DEFERRED, and asserted rather than
+                 * excluded: `resume_at` is half of the deferral contract the
+                 * caller reads (SendMailgunReceiverBatchJob re-queues itself
+                 * for that moment), so a run that deferred nothing must say so
+                 * rather than leave the field to be guessed at.
+                 */
+                'resume_at' => null,
+            ],
             collect($result)->except('duration_ms')->all(),
         );
         Mail::assertSentCount(4);

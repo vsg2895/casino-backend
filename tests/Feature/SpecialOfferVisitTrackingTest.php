@@ -128,14 +128,109 @@ class SpecialOfferVisitTrackingTest extends TestCase
         $this->assertTrue($offer->fresh()->isSpecialOffer());
     }
 
-    public function test_offer_in_another_category_is_not_tracked(): void
+    /*
+     * THE OPPOSITE OF WHAT THIS TEST USED TO ASSERT, and deliberately so.
+     *
+     * Until 2026-12-29 the recorder refused any offer outside the Special
+     * Offers category and answered 204. But every offer — whatever its bonus
+     * type — has a page at `/special-offers/{slug}` carrying the same Claim
+     * button, so the gate was not describing a different kind of page. It was
+     * throwing away most of the traffic to the same kind of page: 83% of the
+     * catalogue it was measured against. See SpecialOfferVisitRecorder.
+     */
+    public function test_offer_in_another_bonus_category_is_tracked_too(): void
     {
         $offer = $this->offer('free-spins');
 
-        $this->track($this->payload($offer))->assertNoContent();
+        $this->track($this->payload($offer))->assertStatus(201);
+
+        $this->assertDatabaseCount('special_offer_visits', 1);
+
+        // The model's own rule is UNCHANGED — it still says this is not a
+        // special offer, and the public listing still uses it to decide what
+        // appears on the Special Offers page. Only the tracker stopped asking.
+        $this->assertFalse($offer->fresh()->isSpecialOffer());
+    }
+
+    // ── the Claim press ─────────────────────────────────────────────────────
+
+    /*
+     * PHASE 3, which had no coverage at all until 2026-12-29 — and which only
+     * one of the 33 sites was calling, because the proxy route it posts to
+     * existed only on betpulsehq. The admin's conversion rate was therefore
+     * one site's numerator over the whole network's denominator, and the owner
+     * reported it as "my click count is very small".
+     */
+    private function claim(string $visitUuid): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson(
+            "/api/v1/public/sites/{$this->site->slug}/special-offer-visits/{$visitUuid}/claim-click",
+            [],
+            ['X-Site-Key' => $this->key],
+        );
+    }
+
+    public function test_a_claim_press_is_counted_against_its_visit(): void
+    {
+        $offer = $this->offer('special-offers');
+        $payload = $this->payload($offer);
+
+        $this->track($payload)->assertStatus(201);
+        $this->claim($payload['visit_uuid'])->assertNoContent();
+
+        $visit = SpecialOfferVisit::firstOrFail();
+
+        $this->assertSame(1, $visit->claim_clicks);
+        $this->assertNotNull($visit->last_claim_click_at);
+    }
+
+    public function test_pressing_claim_twice_counts_twice(): void
+    {
+        // Summed, not flagged: the admin publishes both "how many presses" and
+        // "how many visits pressed", and they are different questions.
+        $payload = $this->payload($this->offer('special-offers'));
+
+        $this->track($payload)->assertStatus(201);
+        $this->claim($payload['visit_uuid']);
+        $this->claim($payload['visit_uuid']);
+
+        $this->assertSame(2, SpecialOfferVisit::firstOrFail()->claim_clicks);
+    }
+
+    /*
+     * THE WHOLE POINT OF THE 2026-12-29 CHANGE, end to end: a Free Spins offer
+     * renders the same page with the same Claim button, so its press has to
+     * count. Before the recorder's offer gate was removed there was no visit
+     * row to attach this to and the press was discarded silently.
+     */
+    public function test_a_claim_press_on_a_free_spins_offer_is_counted(): void
+    {
+        $payload = $this->payload($this->offer('free-spins'));
+
+        $this->track($payload)->assertStatus(201);
+        $this->claim($payload['visit_uuid'])->assertNoContent();
+
+        $this->assertSame(1, SpecialOfferVisit::firstOrFail()->claim_clicks);
+    }
+
+    public function test_a_claim_press_for_an_unknown_visit_is_ignored_quietly(): void
+    {
+        // The visitor is mid-tap on the operator's link; an error here could
+        // only ever delay that. 204 and nothing written.
+        $this->claim((string) Str::uuid())->assertNoContent();
 
         $this->assertDatabaseCount('special_offer_visits', 0);
-        $this->assertFalse($offer->fresh()->isSpecialOffer());
+    }
+
+    public function test_every_bonus_category_is_tracked(): void
+    {
+        // One visit per type, all recorded: this screen now covers the whole
+        // bonus area rather than one slug of it.
+        foreach (['free-spins', 'no-deposit', 'cashback', 'reload'] as $slug) {
+            $this->track($this->payload($this->offer($slug)))->assertStatus(201);
+        }
+
+        $this->assertDatabaseCount('special_offer_visits', 4);
     }
 
     public function test_scope_matches_the_single_model_check(): void

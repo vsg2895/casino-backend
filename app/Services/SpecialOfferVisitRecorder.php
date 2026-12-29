@@ -46,19 +46,35 @@ final class SpecialOfferVisitRecorder
 
     /**
      * Phase 1. Returns null when the visit must not be recorded at all —
-     * a bot, or an offer that is not a special offer.
+     * today that means a bot, and nothing else.
+     *
+     * ── WHY THERE IS NO LONGER AN OFFER-TYPE GATE (2026-12-29) ─────────────
+     *
+     * This used to refuse any offer `SpecialOffer::isSpecialOffer()` said no
+     * to — an offer filed under Free Spins, Cashback, No Deposit or any other
+     * bonus type — and answer 204 without a log line. The reasoning was that
+     * the screen is called "Special Offers Visitors Ip Info", so it should
+     * hold special offers.
+     *
+     * That reasoning did not survive contact with the catalogue. EVERY offer
+     * has a page at `/special-offers/{slug}` on every site: the route is
+     * deliberately dynamic and the public endpoint behind it
+     * (SpecialOfferController::baseQuery) applies no category scope at all, so
+     * a Free Spins offer renders exactly the same page, with exactly the same
+     * Claim button, as one filed under Special Offers. The gate therefore did
+     * not describe a different kind of page — it silently discarded most of
+     * the traffic to the same kind of page. On the catalogue it was measured
+     * against, 24 of 29 offers (83%) were dropped this way, which is the bulk
+     * of the gap the owner reported between this screen and what the affiliate
+     * programme reports back.
+     *
+     * The bot gate below stays: a crawler is not a visitor, on any page.
      *
      * @param  array<string, mixed>  $payload
      */
     public function record(Request $request, SpecialOffer $offer, Site $site, array $payload): ?SpecialOfferVisit
     {
         $userAgent = $request->userAgent();
-
-        // THE OFFER GATE. Uses the model's own rule so this can never drift
-        // from the public listing — see SpecialOffer::isSpecialOffer().
-        if (! $offer->isSpecialOffer()) {
-            return null;
-        }
 
         $agent = UserAgentParser::parse($userAgent);
 
