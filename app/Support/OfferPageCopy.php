@@ -57,6 +57,8 @@ use App\Models\SpecialOffer;
  *   {casino}      the operator's name, or "the casino"
  *   {code}        the bonus code — only ever in the code-step pair
  *   {bonus}       the bonus headline, e.g. "100 Free Spins"
+ *   {bonuses}     the offer's WHOLE bonus sentence, e.g. "100 Free Spins for
+ *                 Registration" — the headline above is its first clause
  *   {min_deposit} the stated minimum deposit
  *   {bonus_type}  the bonus category, e.g. "Free Spins"; "offers" when absent
  *   {expires_at}  the offer's stated end date, or '' when it has none
@@ -246,6 +248,33 @@ final class OfferPageCopy
             'default' => 'This offer has no link at the moment.',
             'tokens' => ['{casino}'],
             'multiline' => false,
+        ],
+
+        /*
+         * The TICKED LINE under the artwork, confirming what the button above
+         * it promised. It prints the offer's own `bonuses` sentence — an
+         * editor's words, never a claim the page composes — so an override
+         * here replaces that sentence on this page alone; the offer's own
+         * field, and every card that reads it, are untouched.
+         *
+         * It renders on the six sites carrying the CENTRED offer layout
+         * (baccardrooms, sevenstarslots, nongambles, viglinksi, netbetus,
+         * fsozbet) and nowhere else — the same bargain `sticky_cta` makes on
+         * the sites that have no sticky bar.
+         *
+         * `{bonuses}` is the WHOLE sentence; `{bonus}` is the short headline
+         * the claim button carries. They differ on purpose: "100 Free Spins
+         * for Registration" is the first, "100 Free Spins" the second.
+         *
+         * Left empty the page prints `bonuses` as it always has, and an offer
+         * with neither prints no line at all.
+         */
+        'bonus_line' => [
+            'group' => 'Breadcrumb & hero',
+            'label' => 'Ticked line under the artwork (the centred offer layout only)',
+            'default' => '{bonuses}',
+            'tokens' => ['{bonuses}', '{bonus}', '{casino}'],
+            'multiline' => true,
         ],
 
         // ── Section headings and links down the page ────────────────────────
@@ -953,6 +982,7 @@ final class OfferPageCopy
             '{casino}'      => $casinoName !== '' ? $casinoName : self::CASINO_FALLBACK,
             '{code}'        => $code,
             '{bonus}'       => self::bonusHeadline($offer),
+            '{bonuses}'     => trim((string) $offer->bonuses),
             '{min_deposit}' => trim((string) $offer->min_deposit),
             '{bonus_type}'  => trim((string) $offer->bonusCategory?->name) ?: self::BONUS_TYPE_FALLBACK,
             '{expires_at}'  => (string) $offer->expires_at?->toDateString(),
