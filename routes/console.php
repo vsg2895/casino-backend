@@ -270,3 +270,26 @@ Schedule::command('forum:rescore')->hourly()->withoutOverlapping();
  * drift that stays.
  */
 Schedule::command('forum:recount')->dailyAt('04:40')->withoutOverlapping();
+
+/*
+ * Big Bright Day — the events company's reminder sweep (app/BigBrightDay).
+ *
+ * DAILY, and the coarse tick is correct rather than a compromise. The window
+ * is open-ended — "starts within the next 7 days", not "crossed the line this
+ * minute" — so a day-long tick cannot skip an event, only be late about one
+ * that is still a week away. The same argument that moved
+ * `bonus-templates:dispatch` to an hourly tick, at a scale where a day is the
+ * right unit.
+ *
+ * 09:00 and not midnight: these are queued on `low` and land in inboxes
+ * shortly after, and an invitation that arrives at 03:00 reads as machinery.
+ *
+ * `onOneServer()` because two app servers would otherwise both sweep. The
+ * duplicate would be caught — every job claims `(subscriber, event, kind)` on
+ * a unique key — but queueing a second full blast to lose it is waste.
+ *
+ * NOTHING HERE TOUCHES THE CASINO STREAMS. It reads `bbd_*` only.
+ */
+Schedule::command('bbd:send-reminders')
+    ->dailyAt('09:00')
+    ->onOneServer();

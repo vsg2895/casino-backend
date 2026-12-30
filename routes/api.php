@@ -299,7 +299,8 @@ Route::prefix('v1')->group(function () {
          * ── Bonus Template Builder ──────────────────────────────────────────
          *
          * Its own module (app/BonusTemplates), so these controllers are not in
-         * App\Http\Controllers — the same arrangement app/Perfume uses.
+         * App\Http\Controllers. app/Perfume used the same arrangement until it
+         * was removed on 2026-12-30; app/BigBrightDay now follows it too.
          *
          * A campaign has a BRANDING site (`site_id`, whose name and footer the
          * message carries) and, separately, a RECIPIENT SCOPE that defaults to

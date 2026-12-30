@@ -767,6 +767,27 @@ class PromotionTargetingAdminTest extends TestCase
             'active'        => false,
             'delay_minutes' => 60,
             'provider'      => VerificationPromotionEmail::PROVIDERS[0],
+
+            /*
+             * THE FIELDS A PUT CANNOT OMIT.
+             *
+             * The CREATE request lays VerificationPromotionEmail::defaults()
+             * under the payload before validating, so a create may state only
+             * what it cares about. The UPDATE request does not, by design: the
+             * editor posts the whole template, so a field missing there is a
+             * bug rather than a shorthand — and omitting one would otherwise
+             * blank it.
+             *
+             * These three are the ones the rule set marks `required` and the
+             * defaults would have supplied. Stated here so one helper serves
+             * both paths; without them every PUT in this file 422s, which is
+             * how the five tests added on 2026-12-30 failed the first time
+             * they could actually be run.
+             */
+            'unsubscribe_label' => 'Unsubscribe',
+            'button_color'      => '#1f8a4c',
+            'accent_color'      => '#1f8a4c',
+
             ...$overrides,
         ];
     }
