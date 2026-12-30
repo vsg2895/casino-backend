@@ -164,7 +164,16 @@ class UpdateVerificationPromotionEmailRequest extends FormRequest
              * request that could set it could decide who counts as already past
              * the delay.
              */
-            'name'             => ['sometimes', 'string', 'max:120'],
+            /*
+             * `sometimes` AND `required`: the singleton PUT omits the field
+             * entirely and is skipped, while the campaign editor — which now
+             * carries a Name input — always sends it and may not send it
+             * blank. Without `required` an operator who cleared the box would
+             * silently rename the campaign to the empty string, and the only
+             * column that tells two campaigns apart on the list would go blank
+             * with no error to say why.
+             */
+            'name'             => ['sometimes', 'required', 'string', 'max:120'],
             'include_existing' => ['sometimes', 'boolean'],
 
             // Countries and free spins — see the trait.
@@ -180,6 +189,15 @@ class UpdateVerificationPromotionEmailRequest extends FormRequest
      */
     protected function prepareForValidation(): void
     {
+        /*
+         * Trimmed before `required` sees it, so a box holding only spaces is
+         * refused rather than stored — `required` is satisfied by "   ", and a
+         * campaign named three spaces reads as a bug in the list.
+         */
+        if (is_string($this->input('name'))) {
+            $this->merge(['name' => trim($this->input('name'))]);
+        }
+
         $this->normaliseTargetingInput();
     }
 

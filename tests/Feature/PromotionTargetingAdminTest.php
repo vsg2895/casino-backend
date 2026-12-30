@@ -219,6 +219,146 @@ class PromotionTargetingAdminTest extends TestCase
         $this->assertEquals($stamped, VerificationPromotionEmail::find($id)->activated_at);
     }
 
+    /*
+     * ── THE EDITOR'S OWN "Enabled" SWITCH ──────────────────────────────────
+     *
+     * The list has a play button that calls `activate()`. The editor does not:
+     * it PUTs the whole template with `active` among the fields. Both are
+     * activations as far as an operator is concerned, and both must leave the
+     * backfill line, or the screen that offers the backlog switch would be the
+     * one way to defeat it — a campaign saved with `active = 1` and no stamp
+     * has a NULL floor, which the candidate filter reads as "no limit", not as
+     * "nobody".
+     */
+    public function test_switching_a_campaign_on_from_the_editor_stamps_the_backfill_line(): void
+    {
+        $id = $this->createCampaign(['name' => 'Edited on'])->assertCreated()->json('id');
+
+        $this->assertNull(VerificationPromotionEmail::find($id)->activated_at);
+
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload([
+            'name'             => 'Edited on',
+            'active'           => true,
+            'include_existing' => false,
+        ]))->assertOk()->assertJsonPath('active', true);
+
+        $template = VerificationPromotionEmail::find($id);
+
+        $this->assertNotNull($template->activated_at, 'the editor is an activation too');
+        $this->assertNotNull(
+            $template->eligibilityFloor(),
+            'without the stamp the floor is null, which means EVERYBODY — the opposite of the switch',
+        );
+    }
+
+    public function test_an_ordinary_save_of_a_live_campaign_does_not_move_the_line(): void
+    {
+        $id = $this->createCampaign(['name' => 'Live'])->assertCreated()->json('id');
+        $this->postJson($this->base() . "/templates/{$id}/activate")->assertOk();
+
+        $stamped = VerificationPromotionEmail::find($id)->activated_at;
+
+        $this->travel(2)->hours();
+
+        // A changed subject line is not an activation. If every save re-stamped,
+        // each one would silently skip whoever came due since the last.
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload([
+            'name'    => 'Live',
+            'active'  => true,
+            'subject' => 'A different subject',
+        ]))->assertOk();
+
+        $this->assertEquals($stamped, VerificationPromotionEmail::find($id)->activated_at);
+    }
+
+    public function test_the_editor_can_switch_the_backlog_flag_both_ways(): void
+    {
+        $id = $this->createCampaign(['name' => 'Backlog'])->assertCreated()->json('id');
+
+        // Off is the default for anything new.
+        $this->assertFalse(VerificationPromotionEmail::find($id)->include_existing);
+
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload([
+            'name'             => 'Backlog',
+            'include_existing' => true,
+        ]))->assertOk()->assertJsonPath('include_existing', true);
+
+        $this->assertNull(
+            VerificationPromotionEmail::find($id)->eligibilityFloor(),
+            'on means no floor at all',
+        );
+
+        // And back — the campaign the migration switched ON is the one an
+        // operator most needs to be able to switch off, and until the editor
+        // carried the field there was no way to do it.
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload([
+            'name'             => 'Backlog',
+            'include_existing' => false,
+        ]))->assertOk()->assertJsonPath('include_existing', false);
+
+        $this->assertFalse(VerificationPromotionEmail::find($id)->include_existing);
+    }
+
+    // ── The campaign NAME ──────────────────────────────────────────────────
+
+    public function test_a_campaign_can_be_renamed(): void
+    {
+        $id = $this->createCampaign(['name' => 'Belgium'])->assertCreated()->json('id');
+
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload(['name' => 'Belgium — free spins']))
+            ->assertOk()
+            ->assertJsonPath('name', 'Belgium — free spins');
+
+        $this->assertSame('Belgium — free spins', VerificationPromotionEmail::find($id)->name);
+    }
+
+    /*
+     * A BLANK NAME IS REFUSED RATHER THAN STORED. The Campaign column is the
+     * only thing telling two campaigns apart on the list, so clearing the box
+     * must say so instead of silently emptying it. `sometimes` + `required`:
+     * the singleton PUT, which has no such field, is skipped entirely.
+     */
+    public function test_a_blank_name_is_refused(): void
+    {
+        $id = $this->createCampaign(['name' => 'Belgium'])->assertCreated()->json('id');
+
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload(['name' => '']))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('name');
+
+        // Whitespace is blank too — trimmed before `required` sees it, or a
+        // campaign called "   " would pass and read as a bug on the list.
+        $this->putJson($this->base() . "/templates/{$id}", $this->payload(['name' => '   ']))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('name');
+
+        $this->assertSame('Belgium', VerificationPromotionEmail::find($id)->name);
+    }
+
+    public function test_a_name_is_stored_trimmed(): void
+    {
+        $id = $this->createCampaign(['name' => '  Belgium  '])->assertCreated()->json('id');
+
+        $this->assertSame('Belgium', VerificationPromotionEmail::find($id)->name);
+    }
+
+    /*
+     * The singleton PUT carries no `name` at all and must keep working — it is
+     * what the pre-list screen posts, and `required` without `sometimes` would
+     * 422 every save from it.
+     */
+    public function test_the_singleton_put_without_a_name_still_saves(): void
+    {
+        $existing = VerificationPromotionEmail::current();
+
+        $payload = $this->payload();
+        unset($payload['name']);
+
+        $this->putJson($this->base(), $payload)->assertOk();
+
+        $this->assertSame($existing->name, $existing->fresh()->name, 'the name it already had');
+    }
+
     public function test_the_last_campaign_cannot_be_deleted(): void
     {
         // A fresh database has no campaign at all; `current()` materialises the

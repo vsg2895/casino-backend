@@ -216,6 +216,7 @@ class VerificationPromotionEmailController extends Controller
         $data = $request->validated();
 
         DB::transaction(function () use ($verificationPromotionEmail, $data): void {
+            $this->stampIfSwitchingOn($verificationPromotionEmail, $data);
             $verificationPromotionEmail->update($data);
             $this->syncTargetCountries($verificationPromotionEmail, $data);
         });
@@ -300,6 +301,48 @@ class VerificationPromotionEmailController extends Controller
             new VerificationPromotionEmailResource($this->loaded($copy)),
             Response::HTTP_CREATED,
         );
+    }
+
+    /*
+     * THE EDITOR'S "Enabled" SWITCH IS AN ACTIVATION TOO, and must leave the
+     * same mark the list's play button leaves.
+     *
+     * `activate()` below stamps `activated_at`, and that stamp is the whole
+     * floor: with `include_existing` off, `eligibilityFloor()` returns it and
+     * only people whose due time falls at or after it are eligible. But the
+     * editor does not go through `activate()` — it PUTs the whole template with
+     * `active` among the fields — so switching a campaign on from the form used
+     * to set `active = 1` and leave `activated_at` NULL.
+     *
+     * That is not a smaller version of the rule, it is the OPPOSITE of it.
+     * `eligibilityFloor()` returns null for a campaign with no stamp, and
+     * `VerificationCandidateFilter` reads a null floor as "no limit" — so a
+     * brand-new campaign with the backlog switch deliberately OFF, switched on
+     * from its own editor, would mail the entire historical list on the next
+     * sweep. The screen that promises "only people due since it started" was
+     * the one way to get the other behaviour.
+     *
+     * Only on the TRANSITION, and only when the campaign is not already on. An
+     * ordinary save of a live campaign — a changed subject line — must not
+     * move the floor forward, or every save would silently skip whoever came
+     * due since the last one.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function stampIfSwitchingOn(VerificationPromotionEmail $template, array $data): void
+    {
+        if (! array_key_exists('active', $data)) {
+            return;
+        }
+
+        if (! (bool) $data['active'] || (bool) $template->active) {
+            return;
+        }
+
+        // forceFill: `activated_at` is deliberately not fillable, so that no
+        // request can choose its own backfill line. The controller is the one
+        // place allowed to write it.
+        $template->forceFill(['activated_at' => now()]);
     }
 
     /**
@@ -407,7 +450,10 @@ class VerificationPromotionEmailController extends Controller
     public function update(UpdateVerificationPromotionEmailRequest $request): JsonResponse
     {
         $config = VerificationPromotionEmail::current();
-        $config->update($request->validated());
+        $data = $request->validated();
+
+        $this->stampIfSwitchingOn($config, $data);
+        $config->update($data);
 
         return response()->json(
             new VerificationPromotionEmailResource($config->refresh()),
