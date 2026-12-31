@@ -39,6 +39,24 @@ class ScheduleSendHistoryResource extends JsonResource
             'tags'              => $this->resource->getAttribute('recipient_tags') ?? [],
             'email'             => $this->email,
             'template'          => $this->template,
+            /*
+             * The template IN WORDS, resolved exactly as `audience_label` above
+             * is and from the same catalogue the schedule form, the send path
+             * and the refusal messages read — so one template means one phrase
+             * everywhere it is named.
+             *
+             * The raw key ships beside it and still does the work: it is what
+             * the daily unique index and the cooldown lookup are keyed on. The
+             * label is for reading, and the screen was capitalising the key
+             * instead, which showed "Subscribe" for the Subscription email and
+             * "Custom" for a Custom HTML send.
+             *
+             * Falls back to the key itself rather than to a default label: a
+             * row written by an older build with a template this version does
+             * not know should say what it actually holds, not quietly claim to
+             * be a promotion.
+             */
+            'template_label'    => EmailSchedule::TEMPLATE_LABELS[$this->template] ?? $this->template,
             'provider'          => $this->provider,
             'credential_label'  => $this->credential_label,
             'from_address'      => $this->from_address,
