@@ -391,6 +391,30 @@ class VerificationPromotionSend extends Model
         return $query->where('site_id', (int) $siteId);
     }
 
+    /**
+     * Narrow to ONE campaign.
+     *
+     * `mixed` like its siblings, and for the same reason: it is fed straight
+     * from the query string, so `?template_id[]=1` must be ignored rather than
+     * become a TypeError from a URL anyone can type. A non-numeric value is
+     * ignored too — this is a read-only listing where a stale bookmark should
+     * show the unfiltered history instead of a 500.
+     *
+     * Served by `vps_template_idx` on `(email, template_id)`? No — that index
+     * leads with `email`, so a template-only filter scans. The listing is
+     * simple-paginated over at most a few hundred thousand rows and is read by
+     * one operator at a time; an index earns its place when the plan proves it
+     * needs one, not before.
+     */
+    public function scopeForTemplate(Builder $query, mixed $templateId): Builder
+    {
+        if (! is_scalar($templateId) || trim((string) $templateId) === '') {
+            return $query;
+        }
+
+        return $query->where('template_id', (int) $templateId);
+    }
+
     public function scopeWithStatus(Builder $query, mixed $status): Builder
     {
         if (! is_string($status) || ! in_array($status, self::STATUSES, true)) {

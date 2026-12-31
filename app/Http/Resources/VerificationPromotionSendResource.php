@@ -38,6 +38,37 @@ class VerificationPromotionSendResource extends JsonResource
             // send. Both belong in the log; only one is evidence of a mailing.
             'is_test' => (bool) $this->is_test,
 
+            /*
+             * WHICH CAMPAIGN SENT IT.
+             *
+             * The section held exactly one template until 2026-12-28, so "which
+             * one" was not a question anybody could ask; it is a list now, and
+             * several campaigns may be live at once at different delays and for
+             * different countries. Without this the history can say an address
+             * was mailed but not what it was mailed, which is the first thing
+             * asked when a recipient complains or a campaign is suspected of
+             * double-sending.
+             *
+             * `template_id` is given RAW beside the eager-loaded name, because
+             * the FK nulls on delete: a deleted campaign leaves a row that still
+             * happened, and the screen says so rather than inventing a name.
+             */
+            'template_id' => $this->template_id,
+            'template'    => $this->whenLoaded(
+                'template',
+                fn (): ?array => $this->template === null ? null : [
+                    'id'   => $this->template->id,
+                    'name' => $this->template->name,
+                ],
+            ),
+            /*
+             * The delay THIS send was made at, denormalised on the row when it
+             * was written. Not read from the campaign: an operator may change a
+             * campaign's delay, and yesterday's history must not change meaning
+             * tonight. It is what distinguishes two rows of one drip sequence.
+             */
+            'delay_minutes' => $this->delay_minutes,
+
             // Only present when eager-loaded; this stream renders one site's
             // template, so which site it was is part of the record.
             'site' => $this->whenLoaded(

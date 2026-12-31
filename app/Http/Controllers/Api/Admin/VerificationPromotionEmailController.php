@@ -73,7 +73,10 @@ class VerificationPromotionEmailController extends Controller
 
         return VerificationPromotionSendResource::collection(
             $this->filteredHistory($request)
-                ->with('site:id,name,domain')
+                // `template` is what answers "which campaign sent this". Only
+                // the columns the resource reads — the row's body is a whole
+                // email template and no listing needs it.
+                ->with(['site:id,name,domain', 'template:id,name'])
                 ->newest()
                 ->simplePaginate($perPage),
         );
@@ -132,6 +135,10 @@ class VerificationPromotionEmailController extends Controller
         return VerificationPromotionSend::query()
             ->search($request->query('search'))
             ->forSite($request->query('site_id'))
+            // "Everything THIS campaign sent" — the question the template
+            // column makes askable, and which a column alone cannot answer once
+            // the log runs to several pages.
+            ->forTemplate($request->query('template_id'))
             ->withStatus($request->query('status'))
             ->sentFrom($request->query('sent_from'), $tz)
             ->sentUntil($request->query('sent_to'), $tz);
