@@ -43,7 +43,14 @@ class VerifyEmailSendController extends Controller
                 // Four columns of the site, not the row: the screen shows a
                 // name, and `sites` carries TEXT and JSON columns nothing here
                 // reads.
-                ->with('site:id,name,domain')
+                //
+                // `site.verifyEmail` is the template these rows actually sent,
+                // for its SUBJECT — the only thing that tells one site's verify
+                // email from another's. `site_id` is in the select because a
+                // constrained HasOne cannot be matched back to its parent
+                // without its foreign key, and the rest of that table is a
+                // whole email body nothing here reads.
+                ->with(['site:id,name,domain', 'site.verifyEmail:id,site_id,subject'])
                 ->newest()
                 ->simplePaginate($perPage),
         );
