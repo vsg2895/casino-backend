@@ -115,13 +115,36 @@ class CasinoController extends Controller
      * content changes, so the front end fetches it once for the page rather than
      * re-receiving the whole set inside every filtered response.
      */
-    public function facets(CasinoFacetService $facets): JsonResponse
+    public function facets(Request $request, CasinoFacetService $facets): JsonResponse
     {
         /** @var Site $site */
         $site = app('current_site');
 
-        $data = SiteCache::remember($site->id, ['casinos'], 'casinos:facets:site:'.$site->id, 3600,
-            fn () => $facets->available($site));
+        /*
+         * `?category=<slug>` scopes the VALUES to one category.
+         *
+         * Without it this endpoint answers for the whole site, which is right
+         * for the unfiltered catalogue and wrong inside a category: it would
+         * offer "NOK (4)" on a category page holding no Norwegian-banking
+         * casino, and the visitor who clicked it would get an empty page. That
+         * is the one failure CasinoFacetService exists to prevent, and the scope
+         * is how the promise survives one level deeper. The Category facet is
+         * dropped from the answer when a category is named — the page offers the
+         * categories as its own control.
+         *
+         * An unknown slug yields no casinos, so no facet has values, so the
+         * answer is an empty list — a page with no filters rather than an error.
+         */
+        $category = trim((string) $request->query('category', ''));
+        $category = $category === '' ? null : mb_substr($category, 0, 120);
+
+        $data = SiteCache::remember(
+            $site->id,
+            ['casinos'],
+            'casinos:facets:site:'.$site->id.':cat:'.($category ?? 'all'),
+            3600,
+            fn () => $facets->available($site, $category),
+        );
 
         return response()->json(['data' => $data]);
     }

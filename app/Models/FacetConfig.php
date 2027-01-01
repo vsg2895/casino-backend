@@ -18,6 +18,7 @@ class FacetConfig extends Model
 {
     public const string FACET_CATEGORY = 'category';
     public const string FACET_COUNTRY = 'country';
+    public const string FACET_CURRENCY = 'currency';
     public const string FACET_LICENCE = 'licence';
     public const string FACET_PAYMENT_METHOD = 'payment_method';
     public const string FACET_PROVIDER = 'provider';
@@ -26,6 +27,7 @@ class FacetConfig extends Model
     public const array FACETS = [
         self::FACET_CATEGORY,
         self::FACET_COUNTRY,
+        self::FACET_CURRENCY,
         self::FACET_LICENCE,
         self::FACET_PAYMENT_METHOD,
         self::FACET_PROVIDER,
@@ -39,6 +41,7 @@ class FacetConfig extends Model
     public const array DEFAULT_LABELS = [
         self::FACET_CATEGORY       => 'Category',
         self::FACET_COUNTRY        => 'Country',
+        self::FACET_CURRENCY       => 'Currency',
         self::FACET_LICENCE        => 'Licence',
         self::FACET_PAYMENT_METHOD => 'Payment method',
         self::FACET_PROVIDER       => 'Game provider',

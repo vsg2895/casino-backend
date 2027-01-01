@@ -11,7 +11,9 @@ use App\Http\Resources\CategoryResource;
 use App\Models\Casino;
 use App\Models\Category;
 use App\Models\Country;
+use App\Models\FacetConfig;
 use App\Models\Site;
+use App\Services\CasinoFacetService;
 use App\Support\SiteCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -92,6 +94,42 @@ class CategoryController extends Controller
     }
 
     /**
+     * The PROFILE facets this request selected — currency, licence, payment
+     * method, game provider.
+     *
+     * Read exactly as `Public\CasinoController::index()` reads them, including
+     * the 80-character bound that stops a hostile query string becoming a huge
+     * LIKE, so one query parameter means one thing on both listings.
+     *
+     * CATEGORY AND COUNTRY ARE DELIBERATELY EXCLUDED. The category is the route
+     * parameter — a `?category=` here would be a second, contradictory answer to
+     * the question the URL already settles — and the country has its own scope
+     * (`countryScope()`), which the chip counts in `index()` are built on; routing
+     * it through here as well would apply it twice and make a chip's number
+     * disagree with its page.
+     *
+     * @return array<string, string>
+     */
+    private function facetScope(): array
+    {
+        $selected = [];
+
+        foreach (FacetConfig::FACETS as $facet) {
+            if ($facet === FacetConfig::FACET_CATEGORY || $facet === FacetConfig::FACET_COUNTRY) {
+                continue;
+            }
+
+            $value = trim((string) request()->query($facet, ''));
+
+            if ($value !== '') {
+                $selected[$facet] = mb_substr($value, 0, 80);
+            }
+        }
+
+        return $selected;
+    }
+
+    /**
      * The `?country=` slug, or null when absent or unusable.
      *
      * Null means "every country", which is the default view — the filter starts
@@ -122,7 +160,7 @@ class CategoryController extends Controller
         return min($requested, self::MAX_PER_PAGE);
     }
 
-    public function show(string $site, string $slug): JsonResponse
+    public function show(string $site, string $slug, CasinoFacetService $facets): JsonResponse
     {
         /** @var Site $site */
         $site = app('current_site');
@@ -130,16 +168,33 @@ class CategoryController extends Controller
         $perPage = $this->perPageScope();
         // The category list is nested inside the country filter — see index().
         $country = $this->countryScope();
+        /*
+         * Currency / licence / payment method / game provider.
+         *
+         * THESE NARROW THE PAGINATED QUERY, which is the whole point and the
+         * thing the first attempt at this got wrong. The front end used to
+         * filter by calling /casinos with facet parameters — an UNPAGINATED
+         * endpoint — so the whole matching set came back at once and the
+         * paginator had to be hidden; page numbers silently stopped meaning
+         * anything. Applied here, a filtered category is still a real category:
+         * ?currency=BTC is page 1, 2, 3 of the casinos in it that bank in BTC.
+         *
+         * No parameters means byte-identical behaviour to before this existed.
+         */
+        $selected = $this->facetScope();
 
         $data = SiteCache::remember(
             $site->id,
             ['categories', 'casinos'],
             // per_page is part of the key: two callers asking for different
-            // page sizes must not be served each other's slice.
+            // page sizes must not be served each other's slice. The facets are
+            // hashed in for the same reason — each combination is its own slice,
+            // and all of them are dropped together by the `casinos` tag.
             'categories:show:site:'.$site->id.':slug:'.$slug.':page:'.$page
-                .':per:'.$perPage.':country:'.($country ?? 'all'),
+                .':per:'.$perPage.':country:'.($country ?? 'all')
+                .':f:'.($selected === [] ? 'none' : md5((string) json_encode($selected))),
             3600,
-            function () use ($site, $slug, $page, $perPage, $country) {
+            function () use ($site, $slug, $page, $perPage, $country, $selected, $facets) {
                 $category = Category::where('slug', $slug)->firstOrFail();
 
                 $paginator = $category->casinos()
@@ -150,6 +205,11 @@ class CategoryController extends Controller
                     // The same predicate as the chip count above, so the number
                     // on a chip is always the number of rows this query returns.
                     ->when($country !== null, fn ($q) => self::scopeToCountries($q, Country::publicFilterIds((string) $country)))
+                    // EXISTS against the profile, never a join — see
+                    // CasinoFacetService::apply(). A join here would multiply
+                    // rows and break both `pivot.position` ordering and the
+                    // paginator's count.
+                    ->when($selected !== [], fn ($q) => $facets->apply($q, $selected))
                     ->orderBy('pivot.position')
                     ->select([
                         'casinos.*',
@@ -191,6 +251,11 @@ class CategoryController extends Controller
                         'last_page' => $paginator->lastPage(),
                         'per_page' => $paginator->perPage(),
                         'total' => $paginator->total(),
+                        // What the server actually applied, so the page can show
+                        // its controls as selected without re-deriving it from a
+                        // query string it may have trimmed. An object, not an
+                        // array, so `{}` survives JSON encoding as an object.
+                        'selected' => (object) $selected,
                     ],
                 ];
             },

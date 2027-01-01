@@ -35,7 +35,7 @@ final class CasinoFacetService
      *
      * @return list<array{facet: string, label: string, values: list<array{value: string, label: string, count: int}>}>
      */
-    public function available(Site $site): array
+    public function available(Site $site, ?string $categorySlug = null): array
     {
         $configured = FacetConfig::query()
             ->where('site_id', $site->id)
@@ -52,7 +52,17 @@ final class CasinoFacetService
         $out = [];
 
         foreach ($facets as $facet) {
-            $values = $this->valuesFor($site, $facet);
+            /*
+             * The CATEGORY facet is dropped when the caller is already inside a
+             * category. The page it drives offers the categories as its own
+             * control — a second, nested "Category" dropdown on a category page
+             * would be asking the visitor to pick the thing they have picked.
+             */
+            if ($categorySlug !== null && $facet === FacetConfig::FACET_CATEGORY) {
+                continue;
+            }
+
+            $values = $this->valuesFor($site, $facet, $categorySlug);
 
             // The rule that makes this safe to ship early.
             if ($values === []) {
@@ -100,6 +110,15 @@ final class CasinoFacetService
                 ),
                 // The profile fields are JSON arrays of strings, so membership is
                 // a JSON_CONTAINS rather than a column comparison.
+                // The currencies a casino banks in — the "Currencies" row of
+                // the operator profile. Matched EXACTLY and case-sensitively,
+                // which is right for this field and would not be for a free-text
+                // one: these are currency codes, and `whereJsonContains` asks
+                // MySQL the same question the profile editor stores.
+                FacetConfig::FACET_CURRENCY => $query->whereHas(
+                    'detail',
+                    fn (Builder $q) => $q->whereJsonContains('currencies', $value),
+                ),
                 FacetConfig::FACET_LICENCE => $query->whereHas(
                     'detail',
                     fn (Builder $q) => $q->whereJsonContains('licences', $value),
@@ -127,9 +146,9 @@ final class CasinoFacetService
      *
      * @return list<array{value: string, label: string, count: int}>
      */
-    private function valuesFor(Site $site, string $facet): array
+    private function valuesFor(Site $site, string $facet, ?string $categorySlug = null): array
     {
-        $casinoIds = $this->casinoIds($site);
+        $casinoIds = $this->casinoIds($site, $categorySlug);
 
         if ($casinoIds === []) {
             return [];
@@ -142,6 +161,7 @@ final class CasinoFacetService
             FacetConfig::FACET_COUNTRY => $this->relationValues(
                 $casinoIds, 'casino_country', 'country_id', 'countries', 'slug', 'name', true,
             ),
+            FacetConfig::FACET_CURRENCY => $this->jsonValues($casinoIds, 'currencies'),
             FacetConfig::FACET_LICENCE => $this->jsonValues($casinoIds, 'licences'),
             FacetConfig::FACET_PAYMENT_METHOD => $this->jsonValues($casinoIds, 'payment_methods'),
             FacetConfig::FACET_PROVIDER => $this->jsonValues($casinoIds, 'game_providers'),
@@ -149,14 +169,33 @@ final class CasinoFacetService
         };
     }
 
-    /** @return list<int> */
-    private function casinoIds(Site $site): array
+    /**
+     * The casinos a facet's values are counted over.
+     *
+     * `$categorySlug` narrows it to one category, which is what keeps this
+     * class's central promise inside a category page: the values offered are
+     * derived from the same set the filter will search, so a currency listed
+     * here is a currency some casino ON THIS PAGE actually banks in. Counted
+     * site-wide instead, a filter would happily offer "NOK (4)" inside Free
+     * Spins and then return an empty page — the exact failure the class docblock
+     * exists to prevent, one scope deeper.
+     *
+     * @return list<int>
+     */
+    private function casinoIds(Site $site, ?string $categorySlug = null): array
     {
         return Casino::query()
             ->join('casino_site as pivot', 'casinos.id', '=', 'pivot.casino_id')
             ->where('pivot.site_id', $site->id)
             ->where('pivot.active', true)
             ->where('casinos.active', true)
+            ->when(
+                $categorySlug !== null,
+                fn (Builder $q) => $q->whereHas(
+                    'categories',
+                    fn (Builder $c) => $c->where('categories.slug', $categorySlug),
+                ),
+            )
             ->pluck('casinos.id')
             ->all();
     }
