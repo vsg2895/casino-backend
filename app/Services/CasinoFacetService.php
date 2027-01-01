@@ -37,17 +37,44 @@ final class CasinoFacetService
      */
     public function available(Site $site, ?string $categorySlug = null): array
     {
-        $configured = FacetConfig::query()
+        /*
+         * EVERY row for this site, active or not — not just the active ones.
+         *
+         * The distinction carries the whole selection below. A facet with no row
+         * at all has never been decided; a facet with `active = false` has been
+         * switched OFF by an operator. Reading only the active rows collapses
+         * those two into one state, and then neither can be handled correctly.
+         */
+        $rows = FacetConfig::query()
             ->where('site_id', $site->id)
-            ->where('active', true)
             ->orderBy('position')
             ->get()
             ->keyBy('facet');
 
-        // No configuration means "offer the built-ins, in declaration order".
-        $facets = $configured->isEmpty()
-            ? FacetConfig::FACETS
-            : $configured->keys()->all();
+        $configured = $rows->where('active', true);
+
+        /*
+         * A facet this site has never decided on is OFFERED.
+         *
+         * A site with no rows at all gets the built-ins in declaration order —
+         * that much was always true. The bug was the other branch: a site WITH
+         * rows got only the facets it had rows for, so `currency`, added to
+         * FACETS after those rows were written, could never appear on it. Every
+         * site configured before a facet exists would have silently opted out of
+         * it, and the only symptom is a control that never shows up.
+         *
+         * So the order is: the configured facets as the operator arranged them,
+         * then any built-in with NO row, appended in declaration order. A row
+         * with `active = false` is a decision and is not re-added — that is the
+         * off switch, and it keeps working.
+         */
+        $facets = [
+            ...$configured->keys()->all(),
+            ...array_values(array_filter(
+                FacetConfig::FACETS,
+                static fn (string $facet): bool => ! $rows->has($facet),
+            )),
+        ];
 
         $out = [];
 
